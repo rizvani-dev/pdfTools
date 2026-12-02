@@ -1,0 +1,118 @@
+import React from 'react'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { renderToString } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
+import { createServer } from 'vite'
+
+const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const viteConfig = fileURLToPath(new URL('../vite.config.js', import.meta.url))
+const configuredSite = process.env.VITE_SITE_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL
+const site = (configuredSite ? (/^https?:\/\//i.test(configuredSite) ? configuredSite : `https://${configuredSite}`) : 'http://localhost:5173').replace(/\/$/, '')
+const apiUrl = process.env.VITE_API_URL
+const staticRoutes = [
+  ['/', 'Free PDF Tools Online — Toolify', 'Merge and split PDF files, rotate pages, and convert JPG images to PDF with simple online tools.'],
+  ['/all-tools', 'All Free PDF Tools — Toolify', 'Browse free online PDF tools to merge, split, rotate, and convert your documents.'],
+  ['/ai-pdf', 'AI PDF Assistant: Summarize and Ask Questions | Toolify', 'Upload a PDF for an AI summary, plain-language explanation, study quiz, or document-grounded answers.'],
+  ['/merge-pdf', 'Merge PDF Online — Free PDF Merger | Toolify', 'Combine multiple PDF files into one document in the order you choose.'],
+  ['/split-pdf', 'Split PDF Online — Extract PDF Pages | Toolify', 'Extract selected pages from a PDF and save them as a new document.'],
+  ['/rotate-pdf', 'Rotate PDF Pages Online — Toolify', 'Rotate every page in a PDF by 90, 180, or 270 degrees.'],
+  ['/jpg-to-pdf', 'JPG to PDF Converter Online — Toolify', 'Convert JPG and JPEG images into a downloadable PDF document.'],
+  ['/blog', 'Toolify Journal — PDF Guides and Tips', 'Read practical guides and updates to help you work with PDF files.'],
+  ['/about', 'About Toolify — Simple PDF Tools', 'Learn about Toolify and its free online PDF tools.'],
+  ['/privacy-policy', 'Privacy Policy — Toolify', 'Learn how Toolify processes files and protects account data.'],
+  ['/security', 'Security and File Handling — Toolify', 'Learn about Toolify server validation, file handling, and account security.'],
+]
+
+const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character])
+const xmlEscape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const outputRoutes = [...staticRoutes]
+let posts = []
+
+if (apiUrl && /^https?:\/\//i.test(apiUrl)) {
+  try {
+    const response = await fetch(`${apiUrl.replace(/\/$/, '')}/blog`, { signal: AbortSignal.timeout(7000) })
+    if (response.ok) posts = (await response.json()).posts || []
+  } catch (error) {
+    console.warn(`SEO build could not load blog posts: ${error.message}`)
+  }
+}
+
+const articlePages = []
+for (let offset = 0; offset < posts.length; offset += 8) {
+  const batch = await Promise.all(posts.slice(offset, offset + 8).map(async item => {
+    try {
+      const response = await fetch(`${apiUrl.replace(/\/$/, '')}/blog/${encodeURIComponent(item.slug)}`, { signal: AbortSignal.timeout(7000) })
+      if (response.ok) return await response.json()
+    } catch (error) {
+      console.warn(`SEO build could not load article ${item.slug}: ${error.message}`)
+    }
+    return { post: item, posts }
+  }))
+  articlePages.push(...batch)
+}
+
+for (const article of articlePages) {
+  const slug = article.post?.slug
+  if (slug) outputRoutes.push(['/blog/' + slug, article.post.title + ' — Toolify Journal', article.post.excerpt || 'Practical PDF guides and updates from Toolify.', article])
+}
+
+const server = await createServer({
+  configFile: viteConfig,
+  appType: 'custom',
+  logLevel: 'error',
+  server: { middlewareMode: true },
+})
+
+try {
+  const { default: App } = await server.ssrLoadModule('/src/App.jsx')
+  const sourceHtml = await readFile(path.join(dist, 'index.html'), 'utf8')
+  const sitemapRows = outputRoutes.map(([route, , , article]) => {
+    const date = article?.post?.published_at || article?.post?.created_at
+    const lastmod = date ? `<lastmod>${new Date(date).toISOString()}</lastmod>` : ''
+    return `  <url><loc>${xmlEscape(site + route)}</loc>${lastmod}</url>`
+  })
+  const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapRows.join('\n')}\n</urlset>\n`
+  const robots = `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /login\nDisallow: /register\nDisallow: /profile\nDisallow: /auth/\nDisallow: /reset-password\nDisallow: /forgot-password\n\nSitemap: ${site}/sitemap.xml\n`
+  await Promise.all([writeFile(path.join(dist, 'sitemap.xml'), sitemap), writeFile(path.join(dist, 'robots.txt'), robots)])
+
+  for (const [route, title, description, article] of outputRoutes) {
+    globalThis.__TOOLIFY_PRERENDER_DATA__ = article || (route === '/blog' ? { posts } : null)
+    const tree = React.createElement(MemoryRouter, { initialEntries: [route] }, React.createElement(App))
+    const markup = renderToString(tree)
+    const canonical = site + route
+    let html = sourceHtml
+      .replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`)
+      .replace(/<meta name="description"[^>]*>/, `<meta name="description" content="${escapeHtml(description.slice(0, 160))}" />`)
+      .replace(/<meta property="og:title"[^>]*>/, `<meta property="og:title" content="${escapeHtml(title)}" />`)
+      .replace(/<meta property="og:description"[^>]*>/, `<meta property="og:description" content="${escapeHtml(description.slice(0, 200))}" />`)
+      .replace(/<meta property="og:url"[^>]*>/, `<meta property="og:url" content="${escapeHtml(canonical)}" />`)
+      .replace(/<link rel="canonical"[^>]*>/, `<link rel="canonical" href="${escapeHtml(canonical)}" />`)
+      .replaceAll('__SITE_URL__', site)
+    if (article?.post?.thumbnail_url) html = html.replace('</head>', `    <meta property="og:image" content="${escapeHtml(article.post.thumbnail_url)}" />\n  </head>`)
+    if (article?.post) {
+      const articleSchema = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'BlogPosting',
+        headline: article.post.title,
+        description: article.post.excerpt || description,
+        datePublished: article.post.published_at || article.post.created_at,
+        image: article.post.thumbnail_url || undefined,
+        mainEntityOfPage: canonical,
+        publisher: { '@type': 'Organization', name: 'Toolify' },
+      }).replace(/</g, '\\u003c')
+      html = html.replace('</head>', `    <script type="application/ld+json">${articleSchema}</script>\n  </head>`)
+    }
+    if (route === '/') html = html.replace('<div id="root"></div>', `<div id="root">${markup}</div>`)
+    else html = html.replace('<div id="root"></div>', `<div id="root">${markup}</div>`)
+    const target = route === '/' ? dist : path.join(dist, route.slice(1))
+    await mkdir(target, { recursive: true })
+    await writeFile(path.join(target, 'index.html'), html)
+  }
+} finally {
+  delete globalThis.__TOOLIFY_PRERENDER_DATA__
+  await server.close()
+}
+
+console.log(`Pre-rendered ${outputRoutes.length} public pages for ${site}.`)

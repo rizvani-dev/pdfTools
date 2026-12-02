@@ -1,0 +1,242 @@
+import axios from 'axios'
+
+const baseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
+const SESSION_KEY = 'toolify.session.v1'
+const client = axios.create({ baseURL, timeout: 120_000, headers: { Accept: 'application/json' } })
+let refreshRequest
+let blogListCache
+let blogListCacheAt = 0
+
+export function getAuthSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') } catch { return null }
+}
+
+export function setAuthSession(session) {
+  if (session?.access_token && session?.refresh_token) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+  else sessionStorage.removeItem(SESSION_KEY)
+  window.dispatchEvent(new Event('toolify:auth-change'))
+}
+
+client.interceptors.request.use(config => {
+  const session = getAuthSession()
+  if (session?.access_token) config.headers.Authorization = `Bearer ${session.access_token}`
+  return config
+})
+
+client.interceptors.response.use(response => response, async error => {
+  const request = error.config
+  const skipped = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/session', '/auth/password-reset']
+  if (error.response?.status === 401 && request?._retried) setAuthSession(null)
+  if (error.response?.status !== 401 || !request || request._retried || skipped.some(path => request.url?.startsWith(path))) {
+    throw error
+  }
+  const current = getAuthSession()
+  if (!current?.refresh_token) {
+    setAuthSession(null)
+    throw error
+  }
+  request._retried = true
+  try {
+    refreshRequest ||= axios.post(`${baseURL}/auth/refresh`, { refresh_token: current.refresh_token }, { timeout: 20_000 })
+    const { data } = await refreshRequest
+    setAuthSession(data.session)
+    request.headers.Authorization = `Bearer ${data.session.access_token}`
+    return client(request)
+  } catch (refreshError) {
+    setAuthSession(null)
+    throw refreshError
+  } finally { refreshRequest = undefined }
+})
+
+function errorMessage(error, fallback = 'The request could not be completed.') {
+  return error.response?.data?.error || error.message || fallback
+}
+
+function responseFilename(headers, fallback) {
+  const encoded = headers?.['x-output-filename']
+  if (encoded) {
+    try { return decodeURIComponent(encoded) } catch { /* Try Content-Disposition next. */ }
+  }
+  const disposition = headers?.['content-disposition'] || ''
+  const match = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i)
+  if (match) {
+    const value = match[1] || match[2]
+    try { return decodeURIComponent(value) } catch { return value }
+  }
+  return fallback
+}
+
+export const api = {
+  ai: {
+    status: async () => (await client.get('/ai/status')).data,
+    assist: async request => (await client.post('/ai/assist', request, { timeout: 60_000 })).data,
+    exportPdf: async (title, content) => {
+      try {
+        const response = await client.post('/ai/export-pdf', { title, content }, { responseType: 'blob', timeout: 60_000 })
+        downloadBlob(response.data, responseFilename(response.headers, 'toolify-ai-answer.pdf'))
+      } catch (error) {
+        if (error.response?.data instanceof Blob) {
+          try {
+            const payload = JSON.parse(await error.response.data.text())
+            throw new Error(payload.error || 'Could not create the PDF download.')
+          } catch (parseError) {
+            if (parseError instanceof SyntaxError) throw new Error('Could not create the PDF download.')
+            throw parseError
+          }
+        }
+        throw new Error(errorMessage(error, 'Could not create the PDF download.'))
+      }
+    },
+  },
+  toolLikes: {
+    list: async (slugs, visitorId) => (await client.get('/tool-likes', {
+      params: { slugs: slugs.join(','), visitor_id: visitorId },
+    })).data.likes,
+    toggle: async (slug, visitorId, liked) => (await client.put(`/tool-likes/${encodeURIComponent(slug)}`, {
+      visitor_id: visitorId,
+      liked,
+    })).data,
+  },
+  tools: {
+    inspectPdf: async file => {
+      const body = new FormData()
+      body.append('files', file)
+      return (await client.post('/tools/inspect', body, { timeout: 60_000 })).data
+    },
+  },
+  auth: {
+    me: async () => (await client.get('/auth/me')).data.user,
+    login: async credentials => (await client.post('/auth/login', credentials)).data,
+    register: async credentials => (await client.post('/auth/register', credentials)).data,
+    completeAuthSession: async tokens => (await client.post('/auth/session', tokens)).data,
+    logout: () => client.post('/auth/logout').catch(() => {}),
+    requestPasswordReset: async email => (await client.post('/auth/password-reset', { email })).data,
+    updatePassword: async password => (await client.post('/auth/password', { password })).data,
+  },
+  profile: {
+    get: async () => (await client.get('/profile')).data.profile,
+    update: async profile => (await client.patch('/profile', profile)).data.profile,
+    uploadAvatar: async file => {
+      const body = new FormData()
+      body.append('image', file)
+      return (await client.post('/profile/avatar', body)).data.profile
+    },
+  },
+  jobs: {
+    list: async () => (await client.get('/jobs')).data.jobs,
+    save: async (blob, metadata, onUploadProgress) => {
+      const body = new FormData()
+      body.append('output', blob, metadata.output_name)
+      body.append('tool', metadata.tool)
+      body.append('output_name', metadata.output_name)
+      body.append('input_names', JSON.stringify(metadata.input_names))
+      body.append('input_bytes', String(metadata.input_bytes))
+      // Saving sends the finished file to the API and then to private storage.
+      // Large files on slower connections need longer than the general API timeout.
+      return (await client.post('/jobs', body, {
+        timeout: 300_000,
+        onUploadProgress: event => onUploadProgress?.(event.total ? Math.round(event.loaded / event.total * 100) : null),
+      })).data.job
+    },
+    remove: id => client.delete(`/jobs/${encodeURIComponent(id)}`),
+    download: async job => {
+      try {
+        const response = await client.get(`/jobs/${encodeURIComponent(job.id)}/download`, { responseType: 'blob' })
+        downloadBlob(response.data, responseFilename(response.headers, job.output_name))
+      } catch (error) {
+        if (error.response?.data instanceof Blob) {
+          try {
+            const payload = JSON.parse(await error.response.data.text())
+            throw new Error(payload.error || 'Could not download this saved file.')
+          } catch (parseError) {
+            if (parseError instanceof SyntaxError) throw new Error('Could not download this saved file. Try again shortly.')
+            throw parseError
+          }
+        }
+        throw new Error(errorMessage(error, 'Could not download this saved file.'))
+      }
+    },
+  },
+  blog: {
+    list: async () => {
+      if (blogListCache && Date.now() - blogListCacheAt < 60_000) return blogListCache
+      const posts = (await client.get('/blog')).data.posts
+      blogListCache = posts
+      blogListCacheAt = Date.now()
+      return posts
+    },
+    get: async slug => (await client.get(`/blog/${encodeURIComponent(slug)}`)).data,
+    like: async (postId, liked) => (await client.put(`/blog/${encodeURIComponent(postId)}/like`, { liked })).data,
+    comment: async (postId, body) => (await client.post(`/blog/${encodeURIComponent(postId)}/comments`, { body })).data,
+  },
+  admin: {
+    load: async () => (await client.get('/admin')).data,
+    createPost: async post => (await client.post('/admin/posts', post)).data.post,
+    updatePost: async (id, post) => (await client.put(`/admin/posts/${encodeURIComponent(id)}`, post)).data.post,
+    deletePost: id => client.delete(`/admin/posts/${encodeURIComponent(id)}`),
+    uploadImage: async file => {
+      const body = new FormData()
+      body.append('image', file)
+      return (await client.post('/admin/media', body)).data.url
+    },
+    updateUser: async (id, profile) => (await client.put(`/admin/users/${encodeURIComponent(id)}`, profile)).data.user,
+    deleteUser: id => client.delete(`/admin/users/${encodeURIComponent(id)}`),
+    moderateComment: async (id, approved) => (await client.put(`/admin/comments/${encodeURIComponent(id)}`, { approved })).data.comment,
+    deleteComment: id => client.delete(`/admin/comments/${encodeURIComponent(id)}`),
+  },
+}
+
+export async function processPdfOnServer(tool, files, options = {}, onUploadProgress) {
+  try {
+    let response
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const body = new FormData()
+      files.forEach(file => body.append('files', file))
+      Object.entries(options).forEach(([key, value]) => body.append(key, String(value)))
+      try {
+        response = await client.post(`/tools/${encodeURIComponent(tool)}`, body, {
+          responseType: 'blob',
+          timeout: 300_000,
+          onUploadProgress: event => onUploadProgress?.(event.total ? Math.round(event.loaded / event.total * 100) : null),
+        })
+        break
+      } catch (error) {
+        const retryable = [502, 503, 504].includes(error.response?.status)
+        if (!retryable || attempt === 2) throw error
+        await new Promise(resolve => window.setTimeout(resolve, 900 * (attempt + 1)))
+        onUploadProgress?.(0)
+      }
+    }
+    const fallbackExtension = tool === 'pdf-to-text' ? 'txt' : ['pdf-to-jpg','pdf-to-png'].includes(tool) ? 'zip' : tool === 'pdf-to-word' ? 'docx' : 'pdf'
+    const filename = responseFilename(response.headers, `${tool}.${fallbackExtension}`)
+    return {
+      blob: response.data,
+      filename,
+      contentType: response.headers['content-type'] || response.data.type || 'application/pdf',
+      targetKb: Number(response.headers['x-compression-target-kb']) || null,
+      targetMet: response.headers['x-compression-target-met'] === 'true',
+    }
+  } catch (error) {
+    if (error.response?.data instanceof Blob) {
+      try {
+        const payload = JSON.parse(await error.response.data.text())
+        throw new Error(payload.error || 'The server could not process this file.')
+      } catch (parseError) {
+        if (parseError instanceof SyntaxError) throw new Error('The server could not process this file.')
+        throw parseError
+      }
+    }
+    throw new Error(errorMessage(error, 'The server could not process this file.'))
+  }
+}
+
+export function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}

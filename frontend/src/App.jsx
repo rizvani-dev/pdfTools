@@ -1,0 +1,718 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download } from 'lucide-react'
+import { MAX_FILE_BYTES, MAX_FILES } from './lib/limits.js'
+import { api, getAuthSession, processPdfOnServer, setAuthSession } from './lib/api.js'
+import { ProfileAvatar } from './components/ProfileAvatar.jsx'
+import AiPdfPage from './AiPdfPage.jsx'
+import DOMPurify from 'dompurify'
+
+const extraToolVisuals = {
+  'compress-pdf': [RotateCw, 'orange'], 'pdf-to-jpg': [FileImage, 'blue'], 'pdf-to-png': [ImageIcon, 'green'],
+  'word-to-pdf': [FileText, 'violet'], 'pdf-to-word': [BookOpen, 'blue'], 'watermark-pdf': [ShieldCheck, 'violet'],
+  'page-numbers': [FilePlus2, 'orange'], 'protect-pdf': [LockKeyhole, 'blue'], 'unlock-pdf': [ShieldCheck, 'green'],
+  'extract-pdf-pages': [FilePlus2, 'orange'], 'delete-pdf-pages': [Trash2, 'orange'], 'organize-pdf': [Files, 'violet'],
+  'pdf-to-text': [Search, 'slate'], 'images-to-pdf': [FileImage, 'green'],
+}
+const tools = [
+  { slug: 'merge-pdf', name: 'Merge PDF', description: 'Combine PDFs in the order you choose.', icon: Files, color: 'violet', category: 'Organize' },
+  { slug: 'split-pdf', name: 'Split PDF', description: 'Extract the pages you need into a new file.', icon: FilePlus2, color: 'orange', category: 'Organize' },
+  { slug: 'rotate-pdf', name: 'Rotate PDF', description: 'Turn every page to the right orientation.', icon: RotateCw, color: 'blue', category: 'Organize' },
+  { slug: 'jpg-to-pdf', name: 'JPG to PDF', description: 'Turn JPG images into a tidy PDF.', icon: FileImage, color: 'green', category: 'Convert' },
+  ...[
+    ['compress-pdf','Compress PDF','Reduce file size with configurable quality.','Compress'],['pdf-to-jpg','PDF to JPG','Turn PDF pages into JPG images.','Convert'],['pdf-to-png','PDF to PNG','Export pages as PNG images.','Convert'],['word-to-pdf','Word to PDF','Convert DOCX documents to PDF.','Convert'],['pdf-to-word','PDF to Word','Convert PDF pages into editable documents.','Convert'],['watermark-pdf','Watermark PDF','Add a text watermark to your pages.','Edit'],['page-numbers','Add page numbers','Number PDF pages with your preferred style.','Edit'],['protect-pdf','Protect PDF','Password protect a PDF file.','Security'],['unlock-pdf','Unlock PDF','Unlock a PDF with a password you know.','Security'],['extract-pdf-pages','Extract PDF pages','Save selected pages into a separate PDF.','Organize'],['delete-pdf-pages','Delete PDF pages','Remove pages from a PDF.','Organize'],['organize-pdf','Organize PDF','Reorder and arrange your pages.','Organize'],['pdf-to-text','PDF to text','Extract selectable text from a PDF.','Convert'],['images-to-pdf','Images to PDF','Create a PDF from image files.','Convert'],
+  ].map(([slug,name,description,category])=>({slug,name,description:slug==='word-to-pdf'?'Convert DOCX text to PDF; page layout, images, and tables are not preserved.':slug==='pdf-to-word'?'Extract PDF text into DOCX; page layout, images, and tables are not preserved.':slug==='pdf-to-jpg'||slug==='pdf-to-png'?`${description} Downloads as a ZIP of page images.`:description,category,icon:extraToolVisuals[slug][0],color:extraToolVisuals[slug][1],available:true})),
+]
+const supported = tools.filter(t => t.available !== false)
+const privacyNote = 'Files are uploaded over HTTPS and processed by the Toolify server. They are not saved to your account unless you choose Save to my files. Saved outputs stay private and have a 24-hour retention deadline.'
+
+function getLikeVisitorId() {
+  const key = 'toolify.tool-likes.visitor.v1'
+  const createId = () => window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+      const random = Math.random() * 16 | 0
+      return (char === 'x' ? random : (random & 0x3 | 0x8)).toString(16)
+    })
+  try {
+    let id = window.localStorage.getItem(key)
+    if (!id) { id = createId(); window.localStorage.setItem(key, id) }
+    return id
+  } catch { return createId() }
+}
+
+function useToolLikes() {
+  const [likes, setLikes] = useState({})
+  const [visitorId, setVisitorId] = useState('')
+  const [message, setMessage] = useState('')
+  const pending = useRef(new Set())
+  useEffect(() => {
+    const id = getLikeVisitorId()
+    setVisitorId(id)
+    api.toolLikes.list(supported.map(tool => tool.slug), id)
+      .then(items => setLikes(items))
+      .catch(() => setMessage('Tool likes could not be loaded right now.'))
+  }, [])
+  async function toggleLike(slug) {
+    if (!visitorId || pending.current.has(slug)) return
+    const current = likes[slug] || { count: 0, liked: false }
+    const liked = !current.liked
+    const optimistic = { count: Math.max(0, current.count + (liked ? 1 : -1)), liked, pending: true }
+    pending.current.add(slug)
+    setLikes(previous => ({ ...previous, [slug]: optimistic }))
+    try {
+      const saved = await api.toolLikes.toggle(slug, visitorId, liked)
+      setLikes(previous => ({ ...previous, [slug]: { ...saved, pending: false } }))
+      setMessage('')
+    } catch {
+      setLikes(previous => ({ ...previous, [slug]: current }))
+      setMessage('That like could not be saved. Please try again.')
+    } finally {
+      pending.current.delete(slug)
+    }
+  }
+  return { likes, toggleLike, message }
+}
+
+function App() {
+  const location = useLocation()
+  const [session, setSession] = useState(() => {
+    const stored = getAuthSession()
+    return stored?.access_token ? { user: stored.user || null } : null
+  })
+  const [mobileMenu, setMobileMenu] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState(null)
+  useEffect(() => {
+    let active = true
+    const stored = getAuthSession()
+    if (stored?.access_token) api.auth.me().then(user => { if (active) setSession({ user }) }).catch(() => setAuthSession(null))
+    const sync = () => { if (!getAuthSession()) setSession(null) }
+    window.addEventListener('toolify:auth-change', sync)
+    return () => { active = false; window.removeEventListener('toolify:auth-change', sync) }
+  }, [])
+  useEffect(() => {
+    const offerInstall = event => { event.preventDefault(); setInstallPrompt(event) }
+    const installed = () => setInstallPrompt(null)
+    window.addEventListener('beforeinstallprompt', offerInstall)
+    window.addEventListener('appinstalled', installed)
+    return () => { window.removeEventListener('beforeinstallprompt', offerInstall); window.removeEventListener('appinstalled', installed) }
+  }, [])
+  async function installApp() {
+    if (!installPrompt) return
+    await installPrompt.prompt()
+    await installPrompt.userChoice
+    setInstallPrompt(null)
+  }
+  async function signOut() { await api.auth.logout(); setAuthSession(null); setSession(null) }
+  return <div className="app-shell">
+    <header className="topbar"><div className="topbar-inner">
+      <Link className="brand" to="/" aria-label="Toolify home"><span className="brand-mark"><FileText size={21}/></span><span>toolify<span className="brand-dot">.</span></span></Link>
+      <nav className={`main-nav ${mobileMenu ? 'open' : ''}`} aria-label="Main navigation">
+        <NavLink to="/" end onClick={()=>setMobileMenu(false)}><House size={16}/><span>Home</span></NavLink><NavLink to="/all-tools" onClick={()=>setMobileMenu(false)}><LayoutGrid size={16}/><span>Tools</span></NavLink><NavLink to="/ai-pdf" onClick={()=>setMobileMenu(false)}><BrainCircuit size={16}/><span>AI PDF</span></NavLink><NavLink to="/blog" onClick={()=>setMobileMenu(false)}><BookOpen size={16}/><span>Journal</span></NavLink>
+      </nav>
+      <div className="header-actions">{installPrompt&&<button className="button button-small button-outline pwa-install" onClick={installApp}><Download size={14}/> Install</button>}{session ? <><Link className="account-link" to="/dashboard">My files</Link><Link className="account-link" to="/profile"><ProfileAvatar user={session.user} size={34}/></Link></> : <Link className="button button-small button-outline" to="/login">Sign in</Link>}<button className="menu-toggle" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={()=>setMobileMenu(!mobileMenu)}>{mobileMenu?<X/>:<Menu/>}</button></div>
+    </div></header>
+    <main id="main-content"><Routes>
+      <Route path="/" element={<Home/>}/><Route path="/all-tools" element={<ToolDirectory/>}/><Route path="/ai-pdf" element={<AiPdfPage session={session}/>}/><Route path="/tool/:slug" element={<ToolPage session={session}/>}/>
+      {supported.map(tool=><Route key={tool.slug} path={`/${tool.slug}`} element={<ToolPage session={session}/>}/>)}
+      <Route path="/login" element={session?.user ? <Navigate to={location.state?.from||'/dashboard'} replace/> : <AuthPage mode="login" onAuthenticated={setSession}/>}/><Route path="/register" element={session?.user ? <Navigate to={location.state?.from||'/dashboard'} replace/> : <AuthPage mode="register" onAuthenticated={setSession}/>}/><Route path="/auth/callback" element={<AuthCallback onAuthenticated={setSession}/>}/><Route path="/forgot-password" element={<ForgotPasswordPage/>}/><Route path="/reset-password" element={<ResetPasswordPage/>}/><Route path="/dashboard" element={<Dashboard session={session}/>}/>
+      <Route path="/blog" element={<BlogPage session={session}/>}/><Route path="/blog/:slug" element={<BlogPage session={session}/>}/><Route path="/profile" element={<ProfileSettings session={session} onSignOut={signOut} onProfileChange={setSession}/>}/><Route path="/admin" element={<AdminDashboard session={session}/>}/>
+      <Route path="/about" element={<InfoPage title="PDF work, made simpler" text="Toolify brings practical PDF tasks into one calm, straightforward workspace. Files are securely sent to the Toolify server for processing, then returned to your device."/>}/>
+      <Route path="/privacy-policy" element={<InfoPage title="Privacy, in plain language" text={`${privacyNote} Processing uploads are held temporarily in server memory and discarded after the response. Saved outputs and account data are managed by the Toolify API in its configured Supabase project.`}/>}/>
+      <Route path="/security" element={<InfoPage title="Security and file handling" text="The Toolify API validates file type and size, limits concurrent PDF jobs, and keeps account storage private. Authentication, profile, blog, and file-storage operations are handled by the Express server. Server credentials are never included in the frontend build."/>}/>
+      <Route path="*" element={<InfoPage title="Page not found" text="That page isn’t here. Browse the available tools to find what you need."/>}/>
+    </Routes></main>
+    <MobileNavigation session={session}/>
+    <Footer/>
+  </div>
+}
+
+function MobileNavigation({session}) {
+  const items = [
+    { to: '/', label: 'Home', icon: House, end: true },
+    { to: '/all-tools', label: 'Tools', icon: LayoutGrid },
+    { to: '/ai-pdf', label: 'AI PDF', icon: BrainCircuit },
+    { to: session ? '/dashboard' : '/login', label: 'My files', icon: FolderClock },
+    { to: '/blog', label: 'Journal', icon: BookOpen },
+  ]
+  return <nav className="mobile-nav" aria-label="Quick navigation">
+    {items.map(({to,label,icon:Icon,end})=><NavLink key={label} to={to} end={end} className={({isActive})=>`mobile-nav-link${isActive?' active':''}`}>
+      <Icon size={20} strokeWidth={2}/><span>{label}</span>
+    </NavLink>)}
+  </nav>
+}
+
+function BrandedLoader({label='Loading your workspace', compact=false}) {
+  return <div className={`brand-loader${compact?' compact':''}`} role="status" aria-live="polite">
+    <span className="brand-loader-icon"><FileText size={compact?18:22}/><i>PDF</i></span>
+    <span className="brand-loader-copy"><b>Toolify</b><small>{label}</small></span>
+    <span className="brand-loader-orbit" aria-hidden="true"/>
+  </div>
+}
+
+function PageMeta({title,description,path,indexable=true}) {
+  usePageMeta({title,description,path,indexable})
+  return null
+}
+
+function usePageMeta({title,description,path,indexable=true}) {
+  useEffect(()=>{
+    document.title=title
+    const set=(selector,value,attribute='content')=>{let node=document.querySelector(selector);if(!node){node=document.createElement(selector.startsWith('link')?'link':'meta');if(selector.startsWith('link'))node.rel='canonical';else{const [key,val]=selector.match(/\[(name|property)="([^"]+)"\]/).slice(1);node.setAttribute(key,val)}document.head.append(node)}node.setAttribute(attribute,value)}
+    set('meta[name="description"]',description)
+    set('meta[property="og:title"]',title)
+    set('meta[property="og:description"]',description)
+    set('meta[name="robots"]',indexable?'index,follow':'noindex,nofollow')
+    const origin=(import.meta.env.VITE_SITE_URL||window.location.origin).replace(/\/$/,'')
+    set('link[rel="canonical"]',`${origin}${path||window.location.pathname}`,'href')
+  },[title,description,path,indexable])
+}
+
+function Home() {
+  const [query,setQuery]=useState('')
+  const {likes,toggleLike,message:likesMessage}=useToolLikes()
+  const [recentPosts,setRecentPosts]=useState(()=>typeof window==='undefined'?(globalThis.__TOOLIFY_PRERENDER_DATA__?.posts||[]).slice(0,6):[])
+  useEffect(()=>{api.blog.list().then(posts=>setRecentPosts(posts.slice(0,6))).catch(()=>setRecentPosts([]))},[])
+  const matches=useMemo(()=>supported.filter(t=>(t.name+' '+t.description).toLowerCase().includes(query.toLowerCase())),[query])
+  const homeTools=matches.slice(0,6)
+  return <>
+    <PageMeta title="Free PDF Tools Online — Toolify" description="Merge and split PDF files, rotate pages, and convert JPG images to PDF with simple online tools." path="/"/>
+    <section className="hero"><div className="hero-orb orb-one"/><div className="hero-orb orb-two"/><div className="hero-content"><div className="eyebrow"><span className="eyebrow-dot"/> SIMPLE PDF TOOLS, RIGHT HERE</div><h1>PDF work,<br/><span>made simple.</span></h1><p>Everything you need to get more from your PDFs. Fast, easy, and straightforward.</p><label className="search-box"><Search size={20}/><input aria-label="Search PDF tools" placeholder="What would you like to do?" value={query} onChange={e=>setQuery(e.target.value)}/><kbd>⌘ K</kbd></label><div className="hero-note"><LockKeyhole size={14}/> Your files are sent securely for processing</div></div>
+      <div className="hero-art" aria-hidden="true"><div className="art-sparkle sparkle-a">✳</div><div className="art-sparkle sparkle-b">✦</div><div className="paper paper-back"/><div className="paper paper-main"><div className="paper-fold"/><div className="pdf-chip">PDF</div><div className="paper-lines"><i/><i/><i/></div><div className="paper-footer"><span/><span/><span/></div></div><div className="float-badge"><span className="badge-icon"><Check size={16}/></span><span><b>All set</b><small>Ready when you are</small></span></div><div className="art-orbit"/></div>
+    </section>
+    <section className="tools-section section-wrap" id="tools"><div className="section-heading"><div><div className="section-kicker">THE TOOLKIT</div><h2>{query?`Tools for “${query}”`:'Everything you need.'}</h2><p>Good tools, thoughtfully made, for your everyday PDF tasks.</p></div></div>
+      {likesMessage&&<p className="tool-likes-message" role="status">{likesMessage}</p>}
+      {homeTools.length?<div className="tool-grid">{homeTools.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]} onLike={toggleLike}/>)}</div>:<div className="empty-state"><Search/><h3>No tools found</h3><p>Try a different search.</p></div>}
+      {matches.length>6&&<div className="view-more-tools"><Link className="button button-primary" to="/all-tools">View more tools <ArrowRight size={17}/></Link></div>}
+    </section>
+    <section className="ai-promo"><div className="ai-promo-inner"><span className="ai-promo-icon"><BrainCircuit size={27}/></span><div><div className="section-kicker">MEET YOUR PDF STUDY BUDDY</div><h2>Understand a long PDF in less time.</h2><p>Get a summary, plain-language explanation, study quiz, or answers grounded in your document.</p></div><Link className="button button-primary" to="/ai-pdf">Try the AI assistant <ArrowRight size={16}/></Link></div></section>
+    <section className="trust-section"><div className="section-wrap trust-inner"><div className="trust-copy"><div className="section-kicker">MADE FOR REAL LIFE</div><h2>A little less busywork.<br/><span>A lot more peace of mind.</span></h2><p>Simple controls. Honest limits. And tools that make the small stuff feel a little smaller.</p></div><div className="trust-points"><div className="trust-point"><span><ShieldCheck/></span><div><b>Clear file handling</b><p>Files are processed securely and saved only when you choose.</p></div></div><div className="trust-point"><span><Sparkles/></span><div><b>Simple by design</b><p>No clutter or confusing flows. Just the tool you came for.</p></div></div><div className="trust-point"><span><Clock3/></span><div><b>Ready in a moment</b><p>Choose a file, make your change, and save the result.</p></div></div></div></div></section>
+    {recentPosts.length>0&&<section className="section-wrap recent-blog"><div className="section-heading"><div><div className="section-kicker">FROM THE JOURNAL</div><h2>Recent stories</h2></div><Link className="text-link" to="/blog">All articles <ArrowRight size={16}/></Link></div><div className="recent-blog-grid">{recentPosts.map(p=><article className="recent-blog-card" key={p.id}>{p.thumbnail_url&&<img src={p.thumbnail_url} alt="" loading="lazy" decoding="async"/>}<div className="recent-blog-copy"><h3>{p.title}</h3><Link className="text-link" to={`/blog/${p.slug}`}>Read more <ArrowRight size={15}/></Link></div></article>)}</div></section>}    <section className="how-section section-wrap"><div className="section-heading centered"><div><div className="section-kicker">THREE LITTLE STEPS</div><h2>That’s the whole process.</h2><p>No complicated setup. No steep learning curve.</p></div></div><div className="steps"><div className="step"><span className="step-num">01</span><div className="step-illustration"><Upload/></div><h3>Choose your file</h3><p>Pick a PDF or image from your device.</p></div><div className="step"><span className="step-num">02</span><div className="step-illustration"><Sparkles/></div><h3>Make it yours</h3><p>Use simple options to get the result you want.</p></div><div className="step"><span className="step-num">03</span><div className="step-illustration"><ArrowDown/></div><h3>Save and go</h3><p>Download your finished file in a click.</p></div></div></section>
+    <section className="faq-section section-wrap"><div className="faq-heading"><div className="section-kicker">A FEW THINGS YOU MIGHT WONDER</div><h2>Good questions.</h2></div><div className="faq-list"><details><summary>Are these PDF tools free to use?<ChevronDown/></summary><p>Yes. The implemented tools are free to use without an account. Signing in is optional and lets you save output files privately for up to 24 hours.</p></details><details><summary>Do you upload my files?<ChevronDown/></summary><p>Files are securely uploaded to the Toolify server while a tool runs. Processing uploads are temporary. You choose whether to save a finished output to your private account storage.</p></details><details><summary>What file limits apply?<ChevronDown/></summary><p>Each file can be up to 50 MB and a batch can contain up to 20 files, with a 100 MB combined upload limit. Damaged PDFs are not supported. Use Unlock PDF if you know the PDF password.</p></details></div></section>
+  </>
+}
+
+function ToolCard({tool,index=0,likes={count:0,liked:false},onLike=()=>{}}) {
+  const Icon=tool.icon
+  const destination=tool.available===false?'/all-tools':`/${tool.slug}`
+  return <article className="tool-card" style={{'--card-delay':`${Math.min(index,8)*45}ms`}}>
+    <Link className="tool-card-link" to={destination} aria-label={`${tool.name}: ${tool.description}`}>
+      <span className={`tool-icon ${tool.color||'slate'}`}><Icon size={21}/></span>
+      <span className="tool-card-copy"><b>{tool.name}</b><small>{tool.description}</small></span>
+      <ArrowRight className="card-arrow" size={17}/>{tool.available===false&&<span className="coming-soon">Soon</span>}
+    </Link>
+    <div className="tool-like-wrap"><button className={`tool-like${likes.liked?' liked':''}`} type="button" aria-label={`${likes.liked?'Unlike':'Like'} ${tool.name}`} aria-pressed={Boolean(likes.liked)} title={`${likes.liked?'Unlike':'Like'} ${tool.name}`} onClick={()=>onLike(tool.slug)} disabled={likes.pending}><Heart size={17} fill={likes.liked?'currentColor':'none'}/></button><span className="tool-like-count" aria-label={`${likes.count||0} likes`}>{likes.count||0}</span></div>
+  </article>
+}
+
+function ToolDirectory() {
+  const [search,setSearch]=useState(''); const [filter,setFilter]=useState('All'); const categories=['All',...new Set(tools.map(t=>t.category))]
+  const {likes,toggleLike,message:likesMessage}=useToolLikes()
+  const shown=tools.filter(t=>(filter==='All'||t.category===filter)&&(t.name+' '+t.description).toLowerCase().includes(search.toLowerCase()))
+  usePageMeta({title:'All Free PDF Tools — Toolify',description:'Browse free online PDF tools to merge, split, rotate, and convert your documents.',path:'/all-tools'})
+  return <div className="page-wrap directory-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>All tools</div><div className="page-heading"><div className="section-kicker">YOUR PDF TOOLBOX</div><h1>All the tools, <span>in one place.</span></h1><p>Find the right tool for your next little PDF task.</p></div><label className="directory-search"><Search/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search tools" aria-label="Search all PDF tools"/></label><div className="filter-row">{categories.map(c=><button className={filter===c?'filter-chip active':'filter-chip'} key={c} onClick={()=>setFilter(c)}>{c}</button>)}</div>{likesMessage&&<p className="tool-likes-message" role="status">{likesMessage}</p>}<div className="tool-grid directory-grid">{shown.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]} onLike={toggleLike}/>)}</div><div className="available-note"><span className="availability-dot"/> {supported.length} tools ready to use <span>·</span> More on the way</div></div>
+}
+
+function ToolPage({session}) {
+  const {slug:routeSlug}=useParams(); const location=useLocation(); const tool=tools.find(t=>t.slug===routeSlug)||tools.find(t=>`/${t.slug}`===location.pathname)
+  if(!tool) return <InfoPage title="Tool not found" text="Browse all tools to see what’s available."/>
+  if(tool.available===false) return <div className="page-wrap unavailable-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span><Link to="/all-tools">All tools</Link><span>/</span>{tool.name}</div><div className="coming-card"><span className="tool-icon slate"><tool.icon size={22}/></span><div className="section-kicker">COMING SOON</div><h1>{tool.name}</h1><p>{tool.description} This tool isn’t available yet, so we haven’t enabled a misleading upload flow.</p><Link className="button button-primary" to="/all-tools">Explore available tools <ArrowRight size={16}/></Link></div></div>
+  return <ToolWorkspace key={tool.slug} tool={tool} session={session}/>
+}
+
+function ToolWorkspace({tool,session}) {
+  const [files,setFiles]=useState([]); const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [result,setResult]=useState(null); const [ranges,setRanges]=useState('1'); const [watermark,setWatermark]=useState(''); const [pdfPassword,setPdfPassword]=useState(''); const [targetKb,setTargetKb]=useState(500); const [pageCount,setPageCount]=useState(null); const [inspecting,setInspecting]=useState(false); const [saved,setSaved]=useState(false); const [angle,setAngle]=useState(90); const [uploadProgress,setUploadProgress]=useState(null); const [processingProgress,setProcessingProgress]=useState(0); const [saveProgress,setSaveProgress]=useState(null); const [processingSeconds,setProcessingSeconds]=useState(0)
+  useEffect(()=>{
+    if(!busy||uploadProgress!==100)return
+    const started=Date.now()
+    const timer=window.setInterval(()=>{
+      const elapsed=Math.floor((Date.now()-started)/1000)
+      setProcessingSeconds(elapsed)
+      setProcessingProgress(Math.min(94,48+Math.floor(47*(1-Math.exp(-elapsed/28)))))
+    },700)
+    return()=>window.clearInterval(timer)
+  },[busy,uploadProgress])
+  useEffect(()=>{setFiles([]);setResult(null);setError('')},[tool])
+  useEffect(()=>()=>{if(result?.url)URL.revokeObjectURL(result.url)},[result?.url])
+  const multiple=['merge-pdf','jpg-to-pdf','images-to-pdf'].includes(tool.slug); const imageMode=['jpg-to-pdf','images-to-pdf'].includes(tool.slug); const wordMode=tool.slug==='word-to-pdf'
+  const needsPageCount=['split-pdf','extract-pdf-pages','delete-pdf-pages','organize-pdf'].includes(tool.slug)
+  const selectedDeletePages=parsePageSelection(ranges,pageCount||0)
+  const compressionMaxKb=files[0]?Math.max(1,Math.ceil(files[0].size/1024)):51200
+  const effectiveTargetKb=Math.min(targetKb,compressionMaxKb)
+  useEffect(()=>{
+    const file=files[0]
+    if(!needsPageCount||!file){setPageCount(null);setInspecting(false);return}
+    let active=true
+    setPageCount(null);setInspecting(true)
+    api.tools.inspectPdf(file).then(({pageCount:count})=>{
+      if(!active)return
+      setPageCount(count)
+      if(tool.slug==='organize-pdf')setRanges(current=>current.trim()?current:`1-${count}`)
+    }).catch(requestError=>{if(active)setError(requestError.response?.data?.error||requestError.message||'Could not read the PDF page count.')})
+      .finally(()=>{if(active)setInspecting(false)})
+    return()=>{active=false}
+  },[tool.slug,needsPageCount,files[0]])
+  usePageMeta({title:`${tool.name} Online — Free PDF Tool | Toolify`,description:`${tool.description} Use Toolify's free online ${tool.name.toLowerCase()} tool with secure server processing.`,path:`/${tool.slug}`})
+  function choose(list) {setError('');setResult(null);const selected=Array.from(list||[]);if(!multiple&&selected.length>1)selected.splice(1);if(tool.slug==='delete-pdf-pages')setRanges('');if(tool.slug==='organize-pdf')setRanges('');if(tool.slug==='compress-pdf'&&selected[0])setTargetKb(Math.max(1,Math.floor(selected[0].size/1024*0.8)));setFiles(prev=>multiple?[...prev,...selected].slice(0,MAX_FILES):selected);}
+  async function run() {
+    setBusy(true);setError('');setResult(null);setSaved(false);setUploadProgress(0);setProcessingProgress(0);setProcessingSeconds(0)
+    try {
+      const output=await processPdfOnServer(tool.slug,files,{ranges,text:watermark,position:ranges,angle,password:pdfPassword,target_kb:effectiveTargetKb},percent=>{
+        setUploadProgress(percent)
+        if(percent===100)setProcessingProgress(current=>Math.max(current,48))
+      })
+      const url=URL.createObjectURL(output.blob);setProcessingProgress(100);setResult({...output,url,size:output.blob.size})
+    } catch(e){setError(e.message||'Something went wrong while processing this file.')} finally{setBusy(false);setUploadProgress(null)}
+  }
+  async function saveResult() {
+    if(!session||!result)return
+    setBusy(true);setError('');setSaveProgress(0)
+    try {await api.jobs.save(result.blob,{tool:tool.slug,input_names:files.map(f=>f.name),input_bytes:files.reduce((sum,f)=>sum+f.size,0),output_name:result.filename},setSaveProgress);setSaved(true)}catch(e){setError(e.response?.data?.error||e.message||'Could not save to your account.')}finally{setBusy(false);setSaveProgress(null)}
+  }
+  function remove(index){setFiles(files.filter((_,i)=>i!==index));setResult(null)}
+  function toggleDeletePage(page){const next=new Set(selectedDeletePages);if(next.has(page))next.delete(page);else next.add(page);setRanges([...next].sort((a,b)=>a-b).join(', '))}
+  const Icon=tool.icon
+  return <div className="page-wrap workspace-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span><Link to="/all-tools">All tools</Link><span>/</span>{tool.name}</div><div className="workspace-layout"><div className="workspace-main"><div className="workspace-title"><span className={`tool-icon ${tool.color}`}><Icon size={22}/></span><div><div className="section-kicker">{tool.category.toUpperCase()} TOOL</div><h1>{tool.name}</h1><p>{tool.description}</p></div></div><div className="workspace-card"><div className="step-label"><span>1</span><div><b>Add your files</b><small>{multiple?'Choose more than one file and arrange them below.':'Select one PDF to get started.'}</small></div></div>
+      <label className={`dropzone ${files.length?'has-files':''}`}><input type="file" accept={wordMode?'.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document':imageMode?'.jpg,.jpeg,.png,image/jpeg,image/png':'.pdf,application/pdf'} multiple={multiple} onChange={e=>{choose(e.target.files);e.target.value=''}}/><span className="upload-icon"><Upload/></span><b>Drop your {wordMode?'DOCX file':imageMode?'JPG or PNG images':'PDF'} here</b><small>or <span>browse files</span> on your device</small><em>Up to {wordMode?20:MAX_FILE_BYTES/1024/1024} MB per file {multiple&&`· ${MAX_FILES} files max`}</em></label>
+      {files.length>0&&<div className="file-list">{files.map((f,i)=><div className="file-row" key={`${f.name}-${i}`}><span className="file-type"><FileText size={18}/></span><span className="file-info"><b>{f.name}</b><small>{formatBytes(f.size)}{multiple&&` · ${i+1} of ${files.length}`}</small></span>{multiple&&<div className="order-actions"><button aria-label={`Move ${f.name} up`} disabled={i===0} onClick={()=>setFiles(move(files,i,i-1))}>↑</button><button aria-label={`Move ${f.name} down`} disabled={i===files.length-1} onClick={()=>setFiles(move(files,i,i+1))}>↓</button></div>}<button className="remove-file" aria-label={`Remove ${f.name}`} onClick={()=>remove(i)}><X size={16}/></button></div>)}</div>}
+      {tool.slug==='compress-pdf'&&files.length>0&&<label className="field-label">Target size: {effectiveTargetKb.toLocaleString()} KB<input className="text-input" type="range" min="1" max={compressionMaxKb} step="1" value={effectiveTargetKb} onChange={e=>setTargetKb(Number(e.target.value))}/><small>Toolify will try stronger compression settings to get under this size. Some PDFs contain images that cannot be reduced enough.</small></label>}
+      {needsPageCount&&files.length>0&&<div className="alert alert-success" role="status">{inspecting?'Reading page count…':pageCount?`This PDF has ${pageCount} page${pageCount===1?'':'s'}.`:'Page count is unavailable.'}</div>}
+      {['split-pdf','extract-pdf-pages','delete-pdf-pages','organize-pdf'].includes(tool.slug)&&files.length>0&&<label className="field-label">{tool.slug==='organize-pdf'?'Page order':tool.slug==='delete-pdf-pages'?'Pages to remove':'Pages to extract'} <input className="text-input" value={ranges} onChange={e=>setRanges(e.target.value)} placeholder={tool.slug==='organize-pdf'?'e.g. 3, 1-2, 4':'e.g. 1, 3-5, 8'}/><small>{tool.slug==='organize-pdf'?'List every page exactly once in the new order.':'Page numbers start at 1. Duplicates are removed.'}</small></label>}
+      {tool.slug==='delete-pdf-pages'&&pageCount>0&&pageCount<=100&&<div className="filter-row" aria-label="Choose pages to delete">{Array.from({length:pageCount},(_,index)=>index+1).map(page=><button key={page} type="button" className={`filter-chip ${selectedDeletePages.has(page)?'active':''}`} aria-pressed={selectedDeletePages.has(page)} disabled={selectedDeletePages.has(page)&&selectedDeletePages.size===pageCount} onClick={()=>toggleDeletePage(page)}>Page {page}</button>)}</div>}
+      {tool.slug==='watermark-pdf'&&files.length>0&&<label className="field-label">Watermark text<input className="text-input" value={watermark} onChange={e=>setWatermark(e.target.value)} maxLength={120} placeholder="Confidential"/></label>}
+      {tool.slug==='page-numbers'&&files.length>0&&<label className="field-label">Number position<select className="text-input" value={ranges.startsWith('top-')||ranges.startsWith('bottom-')?ranges:'bottom-center'} onChange={e=>setRanges(e.target.value)}><option value="bottom-center">Bottom center</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option><option value="top-left">Top left</option><option value="top-right">Top right</option></select></label>}
+      {['protect-pdf','unlock-pdf'].includes(tool.slug)&&files.length>0&&<label className="field-label">{tool.slug==='protect-pdf'?'Choose an open password':'Current PDF password'}<input className="text-input" type="password" autoComplete="new-password" minLength={tool.slug==='protect-pdf'?8:1} maxLength={128} required value={pdfPassword} onChange={e=>setPdfPassword(e.target.value)} placeholder={tool.slug==='protect-pdf'?'At least 8 characters':'Enter the PDF password'}/><small>{tool.slug==='protect-pdf'?'Use this password to open the protected PDF.':'We only unlock files when you provide the correct password.'}</small></label>}
+      {tool.slug==='rotate-pdf'&&files.length>0&&<label className="field-label">Rotate each page by <select className="text-input" value={angle} onChange={e=>setAngle(Number(e.target.value))}><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270° clockwise</option></select></label>}
+      {files.length>0&&!result&&<button className="button button-primary process-button" onClick={run} disabled={busy}>{busy?<><LoaderCircle className="spin"/> {uploadProgress!==null&&uploadProgress<100?'Uploading securely '+uploadProgress+'%':'Processing on server…'}</>:<>Continue <ArrowRight size={17}/></>}</button>}
+      {error&&<div className="alert alert-error" role="alert">{error}</div>}
+      {busy&&!result&&<div className="processing-note"><BrandedLoader compact label={uploadProgress!==null&&uploadProgress<100?'Uploading securely '+uploadProgress+'%':`Processing PDF${processingSeconds?` · ${processingSeconds}s elapsed`:''}`}/><div className="process-progress"><div className="process-progress-meta"><span>{uploadProgress!==null&&uploadProgress<100?'Uploading files':'Estimated processing'}</span><b>{uploadProgress!==null&&uploadProgress<100?uploadProgress:processingProgress}%</b></div><div className="process-progress-track" role="progressbar" aria-label="PDF processing progress" aria-valuetext={uploadProgress!==null&&uploadProgress<100?`Upload ${uploadProgress}% complete`:`Estimated processing progress ${processingProgress}%`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={uploadProgress!==null&&uploadProgress<100?uploadProgress:processingProgress}><span style={{width:`${uploadProgress!==null&&uploadProgress<100?uploadProgress:processingProgress}%`}}/></div></div></div>}
+      {result&&<div className="result-panel"><div className="result-check"><Check size={20}/></div><div className="result-copy"><b>Your file is ready</b><small>{result.filename} · {formatBytes(result.size)}</small></div><a className="button button-primary" href={result.url} download={result.filename}><ArrowDown size={17}/> Download</a></div>}
+      {result&&tool.slug==='compress-pdf'&&<p className="alert alert-success">{result.targetMet?`Target reached: ${formatBytes(result.size)} output.`:`The requested ${result.targetKb?.toLocaleString()} KB target was not achievable. The best output is ${formatBytes(result.size)}.`}</p>}
+      {result&&session&&result.contentType?.startsWith('application/pdf')&&<div className="save-row">{saved?<span className="saved-label"><Check size={16}/> Saved privately to your account</span>:<button className="button button-outline" onClick={saveResult} disabled={busy}>{busy?<LoaderCircle className="spin"/>:<LockKeyhole size={15}/>} {busy?`Saving${saveProgress!==null?` ${saveProgress}%`:''}…`:'Save to my files'}</button>}<small>{busy&&saveProgress===100?'Finishing private storage…':'Private storage with a 24-hour retention period.'}</small></div>}
+      {result&&!session&&<p className="save-prompt"><Link to="/login">Sign in</Link> if you’d like to save this output privately. Saved outputs are removed by scheduled cleanup after 24 hours.</p>}
+      <div className="privacy-callout"><LockKeyhole size={16}/><span>{privacyNote}</span></div>
+    </div></div><aside className="workspace-aside"><div className="aside-card"><div className="section-kicker">A QUICK NOTE</div><h3>Simple. Private. Yours.</h3><p>{privacyNote}</p><div className="aside-divider"/><div className="aside-stat"><ShieldCheck size={18}/><span><b>Secure processing</b><small>Encrypted transfer to API</small></span></div><div className="aside-stat"><Clock3 size={18}/><span><b>50 MB per file</b><small>Up to {MAX_FILES} files in a batch</small></span></div></div><div className="aside-help"><b>Need a different tool?</b><Link to="/all-tools">Browse all tools <ArrowRight size={14}/></Link></div></aside></div><ToolGuide tool={tool} multiple={multiple} imageMode={imageMode}/></div>
+}
+
+function ToolGuide({tool,multiple,imageMode}) {
+  return <section className="tool-guide section-wrap"><div className="section-kicker">A QUICK GUIDE</div><h2>{tool.name} online, made simple</h2><p>{tool.description} Upload {multiple?(imageMode?'JPG or PNG images':'PDF files'):(imageMode?'a JPG or PNG image':tool.slug==='word-to-pdf'?'a DOCX file':'a PDF file')}, choose any available options, and let Toolify process your document securely.</p><h3>How to use this {tool.name.toLowerCase()} tool</h3><ol><li>Select {multiple?(imageMode?'one or more JPG or PNG images':'PDF files'):(imageMode?'a JPG or PNG image':tool.slug==='word-to-pdf'?'a DOCX file':'a PDF file')} from your device.</li><li>{tool.slug==='split-pdf'?'Enter the page numbers or ranges to extract.':tool.slug==='rotate-pdf'?'Choose the rotation for each page.':multiple?'Arrange your files in the order you want.':'Review the file details before continuing.'}</li><li>Choose Continue, wait while the server processes your file, then download the finished file.</li></ol><h3>Are uploaded files saved?</h3><p>Toolify temporarily processes uploads in server memory. Files are not added to account storage unless you sign in and choose Save to my files.</p><h3>What are the file limits?</h3><p>Each upload can be up to 50 MB. Multi-file tools accept up to {MAX_FILES} files and 100 MB combined. Damaged PDFs are not supported. Use Unlock PDF if you know the PDF password.</p></section>
+}
+
+function AuthPage({mode,onAuthenticated}) {
+  const location=useLocation()
+  const [email,setEmail]=useState(location.state?.email||'')
+  const [password,setPassword]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState(location.state?.notice||'')
+  const [error,setError]=useState('')
+  const navigate=useNavigate()
+  const register=mode==='register'
+  usePageMeta({title:register?'Create a Toolify Account':'Sign In to Toolify',description:'Sign in to Toolify to save processed PDF files and manage your account.',path:register?'/register':'/login',indexable:false})
+
+  async function submit(event){
+    event.preventDefault()
+    setBusy(true);setError('');setMessage('')
+    try{
+      const result=register?await api.auth.register({email,password}):await api.auth.login({email,password})
+      if(result.requiresEmailConfirmation){setMessage('Check your inbox for a verification link, then sign in.');return}
+      setAuthSession(result.session)
+      onAuthenticated({user:await api.auth.me().catch(()=>result.user)})
+      navigate(location.state?.from||'/dashboard')
+    }catch(requestError){
+      if(register&&requestError.response?.data?.code==='ACCOUNT_EXISTS'){
+        navigate('/login',{replace:true,state:{email,notice:'This email already has an account. Sign in below.'}})
+        return
+      }
+      setError(requestError.response?.data?.error||'The account request failed. Check your details and try again.')
+    }
+    finally{setBusy(false)}
+  }
+
+  return <div className="auth-wrap"><div className="auth-card"><PageMeta title={register?'Create a Toolify Account':'Sign In to Toolify'} description="Sign in to Toolify to save processed PDF files and manage your account." path={register?'/register':'/login'} indexable={false}/><span className="tool-icon violet"><LockKeyhole/></span><div className="section-kicker">YOUR TOOLIFY ACCOUNT</div><h1>{register?'A little more convenience.':'Welcome back.'}</h1><p>{register?'Save your finished files privately and revisit recent jobs.':'Sign in to access your saved files and recent jobs.'}</p><form onSubmit={submit}><label className="field-label">Email address<input className="text-input" type="email" required autoComplete="email" value={email} onChange={event=>setEmail(event.target.value)} placeholder="you@example.com"/></label><label className="field-label">Password<input className="text-input" type="password" required minLength={8} autoComplete={register?'new-password':'current-password'} value={password} onChange={event=>setPassword(event.target.value)} placeholder="At least 8 characters"/></label>{!register&&<Link className="text-link" to="/forgot-password">Forgot your password?</Link>}{error&&<div className="alert alert-error" role="alert">{error}</div>}{message&&<div className="alert alert-success">{message}</div>}<button className="button button-primary auth-submit" disabled={busy}>{busy?<LoaderCircle className="spin"/>:register?'Create account':'Sign in'}{!busy&&<ArrowRight size={16}/>}</button></form><p className="auth-switch">{register?'Already have an account?':'New to Toolify?'} <Link to={register?'/login':'/register'}>{register?'Sign in':'Create an account'}</Link></p><div className="auth-footnote">Your files are processed by the Toolify server. Account storage is optional.</div></div></div>
+}
+
+function AuthCallback({onAuthenticated}){
+  const [error,setError]=useState('')
+  const navigate=useNavigate()
+  usePageMeta({title:'Completing Sign In — Toolify',description:'Completing your secure Toolify sign-in.',path:'/auth/callback',indexable:false})
+  useEffect(()=>{
+    let active=true
+    const queryParams=new URLSearchParams(window.location.search)
+    const hashParams=new URLSearchParams(window.location.hash.replace(/^#/,''))
+    const params=new URLSearchParams([...queryParams,...hashParams])
+    const access_token=params.get('access_token')
+    const refresh_token=params.get('refresh_token')
+    const flow=params.get('type')
+    const errorDescription=params.get('error_description')||params.get('error')||''
+    window.history.replaceState({},document.title,window.location.pathname)
+    if(!access_token||!refresh_token){
+      let decodedError=errorDescription
+      for(let attempt=0;attempt<2&&/%[0-9a-f]{2}/i.test(decodedError);attempt++){
+        try{decodedError=decodeURIComponent(decodedError)}catch{break}
+      }
+      const isCodeFlow=params.has('code')
+      setError(errorDescription
+        ?'This email link could not be verified. Request a fresh link and try again.'
+        :isCodeFlow
+          ?'This email link could not be completed. Request a fresh link and try again.'
+          :'This email link is missing session details or has expired. Request a fresh link and try again.')
+      return
+    }
+    api.auth.completeAuthSession({access_token,refresh_token}).then(async result=>{
+      if(!active)return
+      setAuthSession(result.session)
+      onAuthenticated({user:await api.auth.me().catch(()=>result.user)})
+      navigate(flow==='recovery'?'/reset-password':'/dashboard',{replace:true})
+    }).catch(requestError=>{if(active)setError(requestError.response?.data?.error||'Could not verify this sign-in. Please try again.')})
+    return()=>{active=false}
+  },[navigate,onAuthenticated])
+  return <div className="auth-wrap"><PageMeta title="Completing Sign In — Toolify" description="Completing your secure Toolify sign-in." path="/auth/callback" indexable={false}/><div className="auth-card"><span className="tool-icon violet">{error?<X/>:<LoaderCircle className="spin"/>}</span><h1>{error?'Sign in could not be completed':'Finishing sign in…'}</h1>{error&&<><div className="alert alert-error">{error}</div><Link className="button button-primary" to="/login">Return to sign in</Link></>}</div></div>
+}
+
+function ForgotPasswordPage(){
+  const [email,setEmail]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState('')
+  const [error,setError]=useState('')
+  usePageMeta({title:'Reset Your Toolify Password',description:'Request a secure password reset link for your Toolify account.',path:'/forgot-password',indexable:false})
+  async function submit(event){event.preventDefault();setBusy(true);setError('');setMessage('');try{const result=await api.auth.requestPasswordReset(email);setMessage(result.message)}catch(requestError){setError(requestError.response?.data?.error||'Could not request a password reset.')}finally{setBusy(false)}}
+  return <div className="auth-wrap"><div className="auth-card"><div className="section-kicker">ACCOUNT RECOVERY</div><h1>Reset your password.</h1><p>Enter your email and we’ll send a secure reset link if an account exists.</p><form onSubmit={submit}><label className="field-label">Email address<input className="text-input" type="email" required autoComplete="email" value={email} onChange={event=>setEmail(event.target.value)}/></label>{error&&<div className="alert alert-error">{error}</div>}{message&&<div className="alert alert-success">{message}</div>}<button className="button button-primary auth-submit" disabled={busy}>{busy?<LoaderCircle className="spin"/>:'Send reset link'}</button></form><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></div></div>
+}
+
+function ResetPasswordPage(){
+  const [password,setPassword]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState('')
+  const [error,setError]=useState('')
+  const navigate=useNavigate()
+  usePageMeta({title:'Choose a New Password — Toolify',description:'Set a new password for your Toolify account.',path:'/reset-password',indexable:false})
+  async function submit(event){event.preventDefault();setBusy(true);setError('');setMessage('');try{await api.auth.updatePassword(password);setMessage('Your password has been updated.');window.setTimeout(()=>navigate('/dashboard'),800)}catch(requestError){setError(requestError.response?.data?.error||'The reset link may have expired. Request a new one and try again.')}finally{setBusy(false)}}
+  return <div className="auth-wrap"><div className="auth-card"><div className="section-kicker">ACCOUNT RECOVERY</div><h1>Choose a new password.</h1><form onSubmit={submit}><label className="field-label">New password<input className="text-input" type="password" required minLength={8} autoComplete="new-password" value={password} onChange={event=>setPassword(event.target.value)}/></label>{error&&<div className="alert alert-error">{error}</div>}{message&&<div className="alert alert-success">{message}</div>}<button className="button button-primary auth-submit" disabled={busy}>{busy?<LoaderCircle className="spin"/>:'Update password'}</button></form></div></div>
+}
+function BlogPage({session}){
+  const {slug}=useParams()
+  const prerender=typeof window==='undefined'?globalThis.__TOOLIFY_PRERENDER_DATA__:null
+  const [posts,setPosts]=useState(()=>prerender?.posts||[])
+  const [post,setPost]=useState(()=>prerender?.post||null)
+  const [loading,setLoading]=useState(()=>!prerender)
+  const [error,setError]=useState('')
+  const [likes,setLikes]=useState(()=>prerender?.likes||0)
+  const [liked,setLiked]=useState(()=>prerender?.liked||false)
+  const [likeBusy,setLikeBusy]=useState(false)
+  const [comments,setComments]=useState(()=>prerender?.comments||[])
+  const [comment,setComment]=useState('')
+  const [notice,setNotice]=useState('')
+  const [query,setQuery]=useState('')
+  usePageMeta({
+    title:post?post.title+' — Toolify Journal':'Toolify Journal — PDF Guides and Tips',
+    description:post?.excerpt||'Practical guides, ideas, and updates to help you get more from PDF files.',
+    path:slug?'/blog/'+slug:'/blog',
+    indexable:!slug||Boolean(post),
+  })
+
+  useEffect(()=>{
+    let active=true
+    const hasCurrentData=slug?post?.slug===slug:posts.length>0
+    setLoading(!hasCurrentData);setError('')
+    const load=async()=>{
+      try{
+        if(slug){
+          const result=await api.blog.get(slug)
+          if(!active)return
+          setPost(result.post);setLikes(result.likes);setLiked(result.liked);setComments(result.comments)
+        }else{
+          const result=await api.blog.list()
+          if(!active)return
+          setPosts(result);setPost(null)
+        }
+      }catch(requestError){
+        if(active)setError(requestError.response?.data?.error||'Could not load the journal right now.')
+      }finally{if(active)setLoading(false)}
+    }
+    load()
+    return()=>{active=false}
+  },[slug,session?.user?.id])
+
+  async function toggleLike(){
+    if(!session)return setNotice('Sign in to like articles.')
+    if(likeBusy)return
+    const previousLiked=liked
+    const previousLikes=likes
+    const nextLiked=!liked
+    setLiked(nextLiked);setLikes(Math.max(0,likes+(nextLiked?1:-1)));setLikeBusy(true);setNotice('')
+    try{const result=await api.blog.like(post.id,nextLiked);setLiked(result.liked);setLikes(result.likes)}
+    catch{setLiked(previousLiked);setLikes(previousLikes);setNotice('Like could not be saved. Please try again.')}
+    finally{setLikeBusy(false)}
+  }
+  async function sendComment(event){
+    event.preventDefault()
+    if(!session)return setNotice('Sign in to comment.')
+    try{await api.blog.comment(post.id,comment.trim());setComment('');setNotice('Comment submitted for moderation.')}
+    catch(requestError){setNotice(requestError.response?.data?.error||'Comment could not be submitted.')}
+  }
+
+  if(slug)return <div className="page-wrap blog-page"><PageMeta title={post?post.title+' - Toolify Journal':'Toolify Journal'} description={post?.excerpt||'Read practical PDF guides and updates from Toolify.'} path={'/blog/'+slug} indexable={Boolean(post)}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span><Link to="/blog">Blog</Link><span>/</span>{slug}</div>{loading?<div className="empty-state"><BrandedLoader label="Loading article"/></div>:error?<div className="alert alert-error">{error}</div>:!post?<InfoPage title="Article not found" text="This article may have been unpublished or moved."/>:<article className="blog-article"><header className="blog-article-heading"><div className="section-kicker">TOOLIFY JOURNAL</div><h1>{post.title}</h1><p className="blog-date">{new Date(post.published_at||post.created_at).toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'})}</p>{post.tags?.length>0&&<div className="blog-tags">{post.tags.map(tag=><span key={tag}>{tag}</span>)}</div>}</header>{post.thumbnail_url&&<img className="blog-thumbnail" src={post.thumbnail_url} alt={post.title} fetchPriority="high" decoding="async"/>}{post.excerpt&&<p className="blog-excerpt">{post.excerpt}</p>}<div className="blog-content" dangerouslySetInnerHTML={{__html:safeBlogHtml(post.content)}}/><div className="blog-engagement"><button className={`blog-like-button${liked?' liked':''}`} aria-label={`${liked?'Unlike':'Like'} article`} aria-pressed={liked} disabled={likeBusy} onClick={toggleLike}><Heart size={19} fill={liked?'currentColor':'none'}/><span>{likes}</span></button>{notice&&<span role="status">{notice}</span>}</div><section className="comments"><div className="comments-heading"><h2>Comments</h2><span>{comments.length}</span></div>{comments.map(item=><article className="comment" key={item.id}><ProfileAvatar user={{display_name:item.author_name,avatar_url:item.avatar_url}} size={36}/><div className="comment-content"><div className="comment-meta"><b>{item.author_name||'Reader'}</b><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})}</time></div><p>{item.body}</p></div></article>)}<form onSubmit={sendComment}><textarea className="text-input" value={comment} onChange={event=>setComment(event.target.value)} required maxLength={2000} placeholder={session?'Write a comment':'Sign in to leave a comment'} disabled={!session}/><button className="button button-primary comment-submit" aria-label="Submit comment" title="Submit comment" disabled={!session}><Send size={16}/> Post comment</button></form></section></article>}</div>
+
+  const filtered=posts.filter(item=>(item.title+' '+item.excerpt+' '+(item.tags||[]).join(' ')).toLowerCase().includes(query.toLowerCase()))
+  return <div className="page-wrap blog-page"><PageMeta title="Toolify Journal — PDF Guides and Tips" description="Read practical guides and updates to help you work with PDF files." path="/blog"/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>Blog</div><div className="page-heading"><div className="section-kicker">TOOLIFY JOURNAL</div><h1>Notes for better <span>PDF work.</span></h1><p>Guides and updates from Toolify.</p></div><label className="directory-search"><Search/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search posts, keywords or tags" aria-label="Search blog posts"/></label>{loading?<div className="empty-state"><BrandedLoader label="Loading articles"/></div>:error?<div className="alert alert-error">{error}</div>:filtered.length?<div className="blog-list">{filtered.map(item=><BlogPostCard item={item} key={item.id}/>)}</div>:<div className="empty-state"><BookOpen/><h3>No articles found</h3></div>}</div>
+}
+function BlogPostCard({item}) {
+  return <Link className="blog-item" to={'/blog/'+item.slug}>
+    {item.thumbnail_url&&<img className="blog-card-image" src={item.thumbnail_url} alt={item.title} loading="lazy" decoding="async"/>}
+    <div className="blog-card-copy"><div className="blog-card-date">{new Date(item.published_at||item.created_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})}</div><h2>{item.title}</h2><p>{item.excerpt||'Read this article for practical PDF tips and guidance.'}</p>{item.tags?.length>0&&<div className="blog-tags">{item.tags.slice(0,4).map(tag=><span key={tag}>{tag}</span>)}</div>}<span className="text-link">Read article <ArrowRight size={15}/></span></div>
+  </Link>
+}
+
+function ProfileSettings({session,onSignOut,onProfileChange}){
+  const [form,setForm]=useState({display_name:'',avatar_url:'',bio:''})
+  const [busy,setBusy]=useState(false)
+  const [passwordBusy,setPasswordBusy]=useState(false)
+  const [newPassword,setNewPassword]=useState('')
+  const [confirmPassword,setConfirmPassword]=useState('')
+  const [passwordNotice,setPasswordNotice]=useState('')
+  const [passwordError,setPasswordError]=useState('')
+  const [notice,setNotice]=useState('')
+  const [error,setError]=useState('')
+  const navigate=useNavigate()
+  usePageMeta({title:'Profile Settings — Toolify',description:'Manage your Toolify account and profile.',path:'/profile',indexable:false})
+  useEffect(()=>{
+    if(!session)return
+    let active=true
+    api.profile.get().then(profile=>{if(active)setForm(profile)}).catch(()=>{if(active)setError('Could not load your profile.')})
+    return()=>{active=false}
+  },[session?.user?.id])
+
+  async function save(event){
+    event.preventDefault();setBusy(true);setError('');setNotice('')
+    try{const profile=await api.profile.update(form);setForm(profile);setNotice('Profile changes saved.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not save profile changes.')}
+    finally{setBusy(false)}
+  }
+  async function changePassword(event){
+    event.preventDefault();setPasswordNotice('');setPasswordError('')
+    if(newPassword!==confirmPassword){setPasswordError('The passwords do not match.');return}
+    setPasswordBusy(true)
+    try{await api.auth.updatePassword(newPassword);setNewPassword('');setConfirmPassword('');setPasswordNotice('Password updated successfully.')}
+    catch(requestError){setPasswordError(requestError.response?.data?.error||'Could not update your password.')}
+    finally{setPasswordBusy(false)}
+  }
+  if(!session)return <div className="page-wrap"><PageMeta title="Profile Settings — Toolify" description="Manage your Toolify account and profile." path="/profile" indexable={false}/><div className="info-card"><h1>Sign in to manage your profile</h1><Link className="button button-primary" to="/login">Sign in</Link></div></div>
+
+  async function uploadAvatar(file){
+    if(!file)return
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024){setError('Choose a JPG, PNG, or WebP image up to 5 MB.');return}
+    setBusy(true);setError('')
+    try{const profile=await api.profile.uploadAvatar(file);setForm(profile);onProfileChange?.({user:{...session.user,avatar_url:profile.avatar_url}});setNotice('Profile photo updated.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Image upload failed.')}
+    finally{setBusy(false)}
+  }
+  return <div className="page-wrap account-page"><PageMeta title="Profile Settings — Toolify" description="Manage your Toolify account and profile." path="/profile" indexable={false}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>Profile settings</div><section className="admin-panel profile-settings"><button className="icon-button profile-close" aria-label="Close profile settings" title="Close" onClick={()=>navigate('/')}><X size={18}/></button><div className="admin-panel-head"><div><div className="section-kicker">YOUR ACCOUNT</div><h2>Profile settings</h2><p>{session.user.email}</p></div></div><form className="admin-form" onSubmit={save}><label className="field-label">Display name<input className="text-input" maxLength={80} value={form.display_name} onChange={event=>setForm({...form,display_name:event.target.value})}/></label><label className="field-label">Profile photo <span className="upload-control"><ImageIcon size={17}/><span>Choose image</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>uploadAvatar(event.target.files?.[0])}/></span>{form.avatar_url&&<img className="profile-preview" src={form.avatar_url} alt="Profile preview"/>}</label><label className="field-label">Bio<textarea className="text-input" rows="4" maxLength={500} value={form.bio} onChange={event=>setForm({...form,bio:event.target.value})}/></label>{error&&<div className="alert alert-error">{error}</div>}{notice&&<div className="alert alert-success">{notice}</div>}<button className="button button-primary" disabled={busy}>{busy?'Saving…':'Save changes'}</button></form><form className="admin-form password-settings" onSubmit={changePassword}><div><h3>Change password</h3><p>Use at least 8 characters for your new password.</p></div><label className="field-label">New password<input className="text-input" type="password" minLength={8} maxLength={72} autoComplete="new-password" required value={newPassword} onChange={event=>setNewPassword(event.target.value)}/></label><label className="field-label">Confirm new password<input className="text-input" type="password" minLength={8} maxLength={72} autoComplete="new-password" required value={confirmPassword} onChange={event=>setConfirmPassword(event.target.value)}/></label>{passwordError&&<div className="alert alert-error">{passwordError}</div>}{passwordNotice&&<div className="alert alert-success">{passwordNotice}</div>}<button className="button button-outline" disabled={passwordBusy}>{passwordBusy?'Updating password':'Update password'}</button></form><div className="profile-section-end"><span>Manage your account securely</span><button className="profile-logout" onClick={onSignOut}><LogOut size={15}/> Sign out</button></div></section></div>
+}
+function RichBlogEditor({value,onChange,onImage}){
+ const editor=useRef(null)
+ const savedRange=useRef(null)
+ const [selectedImageIndex,setSelectedImageIndex]=useState(-1)
+ const [imageSize,setImageSize]=useState(75)
+ const [imageAlt,setImageAlt]=useState('')
+ const [imageAlign,setImageAlign]=useState('center')
+ useEffect(()=>{if(editor.current&&safeBlogHtml(editor.current.innerHTML||'')!==(value||'')){editor.current.innerHTML=safeBlogHtml(value||'');setSelectedImageIndex(-1)}if(editor.current)editor.current.querySelectorAll('img').forEach(image=>{image.draggable=true})},[value])
+ function commit(){
+   if(!editor.current)return
+   editor.current.querySelectorAll('img').forEach(image=>{image.draggable=true})
+   onChange(safeBlogHtml(editor.current.innerHTML))
+ }
+ function preserveSelection(){
+   const selection=window.getSelection()
+   if(selection?.rangeCount&&editor.current?.contains(selection.anchorNode))savedRange.current=selection.getRangeAt(0).cloneRange()
+ }
+ function restoreSelection(){
+   editor.current?.focus()
+   if(savedRange.current){const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(savedRange.current);savedRange.current=null}
+ }
+ function command(cmd,arg){restoreSelection();editor.current?.focus();if(cmd==='foreColor'||cmd==='hiliteColor')document.execCommand('styleWithCSS',false,true);document.execCommand(cmd,false,arg);commit()}
+ function addLink(){
+   const url=window.prompt('Enter the link URL (https://...)')
+   if(!url)return
+   command('createLink',url)
+   const selection=window.getSelection()
+   const anchor=selection?.anchorNode?.parentElement?.closest('a')
+   if(anchor){anchor.target='_blank';anchor.rel='noopener noreferrer';commit()}
+ }
+ function handleImage(file){
+   if(!file)return
+   onImage(file,url=>{
+     restoreSelection()
+     document.execCommand('insertHTML',false,`<p><img src="${url}" alt="Article image" draggable="true" /></p><p><br></p>`)
+     const images=editor.current?.querySelectorAll('img')||[]
+     setSelectedImageIndex(images.length-1)
+     commit()
+   })
+ }
+ function insertDroppedImage(event){
+   const file=Array.from(event.dataTransfer?.files||[]).find(item=>item.type.startsWith('image/'))
+   if(!file)return
+   event.preventDefault()
+   const range=document.caretRangeFromPoint?.(event.clientX,event.clientY)
+   if(range){const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range)}
+   preserveSelection()
+   handleImage(file)
+ }
+ function resizeSelectedImage(percent){
+   const images=editor.current?.querySelectorAll('img')||[]
+   const selected=images[selectedImageIndex]
+   if(!selected||!editor.current)return
+   selected.style.width=`${Math.round(percent*100)}%`
+   selected.style.maxWidth='100%'
+   selected.style.height='auto'
+   setImageSize(Math.round(percent*100))
+   commit()
+ }
+ function selectImage(event){
+   const images=Array.from(editor.current?.querySelectorAll('img')||[])
+   const index=event.target.tagName==='IMG'?images.indexOf(event.target):-1
+   setSelectedImageIndex(index)
+   setImageAlt(index>=0?images[index].alt||'':'')
+   setImageAlign(index>=0?images[index].getAttribute('align')||'center':'center')
+   if(index>=0){const styleSize=images[index].style.width;setImageSize(styleSize.endsWith('%')?Number.parseInt(styleSize,10):Math.round(images[index].getBoundingClientRect().width/(editor.current.clientWidth||720)*100))}
+   images.forEach((image,imageIndex)=>image.classList.toggle('editor-image-selected',imageIndex===index))
+ }
+ function applyImageProperties(){
+   const image=editor.current?.querySelectorAll('img')[selectedImageIndex]
+   if(!image)return
+   image.alt=imageAlt.trim()
+   commit()
+ }
+ function alignImage(alignment){
+   const image=editor.current?.querySelectorAll('img')[selectedImageIndex]
+   if(!image)return
+   image.setAttribute('align',alignment)
+   setImageAlign(alignment)
+   commit()
+ }
+ return <div className="rich-editor">
+   <div className="rich-toolbar" role="toolbar" aria-label="Article formatting">
+     <button type="button" title="Bold" aria-label="Bold" onMouseDown={event=>event.preventDefault()} onClick={()=>command('bold')}><Bold size={16}/></button>
+     <button type="button" title="Italic" aria-label="Italic" onMouseDown={event=>event.preventDefault()} onClick={()=>command('italic')}><Italic size={16}/></button>
+     <button type="button" title="Underline" aria-label="Underline" onMouseDown={event=>event.preventDefault()} onClick={()=>command('underline')}><u>U</u></button>
+     <button type="button" title="Heading" aria-label="Heading" onMouseDown={event=>event.preventDefault()} onClick={()=>command('formatBlock','h2')}><Heading2 size={17}/></button>
+     <button type="button" title="Subheading" aria-label="Subheading" onMouseDown={event=>event.preventDefault()} onClick={()=>command('formatBlock','h3')}><Heading3 size={17}/></button>
+     <button type="button" title="Paragraph" aria-label="Paragraph" onMouseDown={event=>event.preventDefault()} onClick={()=>command('formatBlock','p')}><AlignLeft size={16}/></button>
+     <button type="button" title="Bulleted list" aria-label="Bulleted list" onMouseDown={event=>event.preventDefault()} onClick={()=>command('insertUnorderedList')}><List size={17}/></button>
+     <button type="button" title="Numbered list" aria-label="Numbered list" onMouseDown={event=>event.preventDefault()} onClick={()=>command('insertOrderedList')}><ListOrdered size={17}/></button>
+     <button type="button" title="Quote" aria-label="Quote" onMouseDown={event=>event.preventDefault()} onClick={()=>command('formatBlock','blockquote')}><Quote size={16}/></button>
+     <button type="button" title="Add link (opens in a new tab)" aria-label="Add link" onMouseDown={event=>event.preventDefault()} onClick={addLink}><Link2 size={16}/></button>
+     <label className="editor-color-control" title="Text color"><b>A</b><input type="color" aria-label="Text color" onMouseDown={preserveSelection} onChange={event=>command('foreColor',event.target.value)}/></label>
+     <label className="editor-color-control highlight-color" title="Text background color"><Highlighter size={16}/><input type="color" aria-label="Text background color" onMouseDown={preserveSelection} onChange={event=>command('hiliteColor',event.target.value)}/></label>
+     <button type="button" title="Remove formatting" aria-label="Remove formatting" onMouseDown={event=>event.preventDefault()} onClick={()=>command('removeFormat')}><RemoveFormatting size={16}/></button>
+     <label className="editor-image-upload" title="Upload or drop an image" onMouseDown={preserveSelection}><ImageIcon size={16}/><span>Image</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>{handleImage(event.target.files?.[0]);event.target.value=''}}/></label>
+   </div>
+   <div className="editor-image-tools"><b>Image properties</b><span>{selectedImageIndex>=0?'Set width and alt text':'Select an image in the article'}</span><input className="editor-image-size" type="range" min="25" max="100" step="5" value={imageSize} aria-label="Selected image width" disabled={selectedImageIndex<0} onMouseDown={event=>event.preventDefault()} onChange={event=>resizeSelectedImage(Number(event.target.value)/100)}/><output>{imageSize}%</output><input className="editor-image-alt" value={imageAlt} aria-label="Image alternative text" placeholder="Image description" disabled={selectedImageIndex<0} onChange={event=>setImageAlt(event.target.value)} onBlur={applyImageProperties}/><select aria-label="Image alignment" value={imageAlign} disabled={selectedImageIndex<0} onChange={event=>alignImage(event.target.value)}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></div>
+   <div ref={editor} className="rich-editor-area" contentEditable suppressContentEditableWarning onInput={commit} onClick={selectImage} onDragStart={event=>{if(event.target.tagName==='IMG'){event.dataTransfer.effectAllowed='move';selectImage(event)}}} onDragOver={event=>{if(Array.from(event.dataTransfer?.types||[]).includes('Files'))event.preventDefault()}} onDrop={insertDroppedImage} data-placeholder="Write your article. Use headings to make it easy to scan. Drag images into the editor or use Image."/>
+ </div>
+}
+
+function safeBlogHtml(html){return typeof window==='undefined'?(html||''):DOMPurify.sanitize(html||'')}
+
+function AdminDashboard({session}){
+  usePageMeta({title:'Administration — Toolify',description:'Manage Toolify accounts and published content.',path:'/admin',indexable:false})
+  const [authorized,setAuthorized]=useState(false);const [loading,setLoading]=useState(true);const [tab,setTab]=useState('posts');const [users,setUsers]=useState([]);const [posts,setPosts]=useState([]);const [comments,setComments]=useState([]);const [error,setError]=useState('');const [notice,setNotice]=useState('');const [saving,setSaving]=useState(false);const [editing,setEditing]=useState(null);const [form,setForm]=useState({title:'',slug:'',excerpt:'',content:'',thumbnail_url:'',tags:'',status:'draft'});const [editingUser,setEditingUser]=useState(null);const [userForm,setUserForm]=useState({display_name:'',bio:''});const [userSaving,setUserSaving]=useState(false)
+  async function load(){
+    if(!session){setLoading(false);return}
+    try{
+      const result=await api.admin.load()
+      setAuthorized(true);setUsers(result.users||[]);setPosts(result.posts||[]);setComments(result.comments||[])
+    }catch(requestError){
+      setAuthorized(false)
+      if(requestError.response?.status!==403)setError(requestError.response?.data?.error||'Could not load admin data.')
+    }finally{setLoading(false)}
+  }
+  useEffect(()=>{load()},[session?.user?.id])
+  function startEdit(post){setEditing(post?.id||null);setForm(post?{title:post.title,slug:post.slug,excerpt:post.excerpt||'',content:post.content,thumbnail_url:post.thumbnail_url||'',tags:(post.tags||[]).join(', '),status:post.status}:{title:'',slug:'',excerpt:'',content:'',thumbnail_url:'',tags:'',status:'draft'});setNotice('');setError('')}
+  async function savePost(event){
+    event.preventDefault();setSaving(true);setError('');setNotice('')
+    const payload={...form,tags:form.tags.split(',').map(tag=>tag.trim()).filter(Boolean),thumbnail_url:form.thumbnail_url||'',slug:form.slug.trim().toLowerCase()}
+    try{
+      if(editing)await api.admin.updatePost(editing,payload)
+      else await api.admin.createPost(payload)
+      startEdit(null);setNotice('Post saved.');await load()
+    }catch(requestError){setError(requestError.response?.data?.error||'Could not save the post. Check the title, slug, and content.')}
+    finally{setSaving(false)}
+  }
+  async function uploadBlogImage(file){
+    if(!file)return
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>8*1024*1024){setError('Choose a JPG, PNG, or WebP image up to 8 MB.');return}
+    setSaving(true);setError('')
+    try{const url=await api.admin.uploadImage(file);setForm(current=>({...current,thumbnail_url:url}));setNotice('Thumbnail uploaded. Save the post to keep it.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Image upload failed.')}
+    finally{setSaving(false)}
+  }  async function uploadInlineBlogImage(file,insert){
+    if(!file)return
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>8*1024*1024){setError('Choose a JPG, PNG, or WebP image up to 8 MB.');return}
+    try{insert(await api.admin.uploadImage(file))}
+    catch(requestError){setError(requestError.response?.data?.error||'Image upload failed.')}
+  }  async function deletePost(id){
+    if(!window.confirm('Delete this blog post permanently?'))return
+    try{await api.admin.deletePost(id);setPosts(current=>current.filter(post=>post.id!==id));setNotice('Post deleted.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not delete this post.')}
+  }  function startEditUser(user){
+    setEditingUser(user.id);setUserForm({display_name:user.display_name||'',bio:user.bio||''});setError('');setNotice('')
+  }  async function saveUser(event){
+    event.preventDefault();if(!editingUser)return
+    setUserSaving(true);setError('');setNotice('')
+    try{const updated=await api.admin.updateUser(editingUser,userForm);setUsers(current=>current.map(item=>item.id===updated.id?updated:item));setEditingUser(null);setNotice('Account profile updated.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not update this account profile.')}
+    finally{setUserSaving(false)}
+  }  async function deleteUser(user){
+    if(user.id===session.user.id)return setError('You cannot delete the account you are currently using.')
+    if(!window.confirm(`Permanently delete ${user.email||'this account'} and its saved files? This cannot be undone.`))return
+    setError('');setNotice('')
+    try{await api.admin.deleteUser(user.id);setUsers(current=>current.filter(item=>item.id!==user.id));setComments(current=>current.filter(item=>item.user_id!==user.id));if(editingUser===user.id)setEditingUser(null);setNotice('Account and saved files deleted.')}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not delete this account.')}
+  }  async function moderateComment(comment,approved){
+    try{await api.admin.moderateComment(comment.id,approved);setComments(current=>current.map(item=>item.id===comment.id?{...item,approved}:item))}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not update comment moderation.')}
+  }  if(loading)return <div className="page-wrap"><BrandedLoader label="Loading administration"/></div>
+  if(!authorized)return <div className="page-wrap admin-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>Administration</div><div className="info-card"><div className="section-kicker">RESTRICTED AREA</div><h1>Admin access required</h1><p>Sign in with an administrator account to manage users and posts.</p><Link className="button button-primary" to="/login">Sign in <ArrowRight size={16}/></Link></div></div>
+  return <div className="page-wrap admin-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>Administration</div><div className="admin-heading"><div><div className="section-kicker">TOOLIFY CONTROL ROOM</div><h1>Administration</h1><p>Manage account roles and published content.</p></div><span className="admin-count"><Users size={17}/>{users.length} accounts</span></div><div className="admin-overview" aria-label="Content overview"><div><span><BookOpen size={17}/></span><small>Published posts</small><b>{posts.filter(post=>post.status==='published').length}</b></div><div><span><MessageCircle size={17}/></span><small>Pending comments</small><b>{comments.filter(comment=>!comment.approved).length}</b></div><div><span><Users size={17}/></span><small>Total accounts</small><b>{users.length}</b></div></div><div className="admin-tabs"><button className={tab==='posts'?'active':''} onClick={()=>setTab('posts')}><BookOpen size={16}/> Blog posts</button><button className={tab==='comments'?'active':''} onClick={()=>setTab('comments')}><MessageCircle size={16}/> Comments</button><button className={tab==='users'?'active':''} onClick={()=>setTab('users')}><Users size={16}/> Users</button></div>{error&&<div className="alert alert-error">{error}</div>}{notice&&<div className="alert alert-success">{notice}</div>}
+  {tab==='posts'?<div className="admin-columns"><section className="admin-panel"><div className="admin-panel-head"><div><h2>{editing?'Edit post':'New post'}</h2><p>Public posts use the custom slug as their URL.</p></div>{editing&&<button className="icon-button" title="Create a new post" onClick={()=>startEdit(null)}><Plus size={17}/></button>}</div><form className="admin-form" onSubmit={savePost}><label className="field-label">Title<input className="text-input" required maxLength={160} value={form.title} onChange={e=>setForm({...form,title:e.target.value})}/></label><label className="field-label">Custom URL slug<input className="text-input" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={120} value={form.slug} onChange={e=>setForm({...form,slug:e.target.value.toLowerCase().replace(/[^a-z0-9-]/g,'')})} placeholder="my-first-post"/><small>{(import.meta.env.VITE_SITE_URL||window.location.origin)+'/blog/'+(form.slug||'your-slug')}</small></label><label className="field-label">Short summary<textarea className="text-input" rows="2" maxLength={300} value={form.excerpt} onChange={e=>setForm({...form,excerpt:e.target.value})}/></label><div className="field-label">Article content<RichBlogEditor value={form.content} onChange={content=>setForm({...form,content})} onImage={uploadInlineBlogImage}/></div><label className="field-label">Post thumbnail <span className="upload-control"><ImageIcon size={17}/><span>Upload thumbnail</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>uploadBlogImage(e.target.files?.[0])}/></span>{form.thumbnail_url&&<img className="blog-thumb-preview" src={form.thumbnail_url} alt="Thumbnail preview"/>}</label><label className="field-label">Tags, comma separated<input className="text-input" value={form.tags} onChange={e=>setForm({...form,tags:e.target.value})} placeholder="guides, pdf"/></label><label className="field-label">Visibility<select className="text-input" value={form.status} onChange={e=>setForm({...form,status:e.target.value})}><option value="draft">Draft</option><option value="published">Published</option></select></label><button className="button button-primary" disabled={saving}>{saving?<LoaderCircle className="spin"/>:<Check size={16}/>} {editing?'Save changes':'Save post'}</button></form></section><section className="admin-panel"><div className="admin-panel-head"><div><h2>Posts</h2><p>{posts.length} total</p></div></div>{posts.length?posts.map(p=><div className="admin-row" key={p.id}><span className={`status-dot ${p.status}`}/><span className="admin-row-copy"><b>{p.title}</b><small>/blog/{p.slug} · {p.status}</small></span>{p.status==='published'&&<Link className="icon-button" title="View post" to={`/blog/${p.slug}`}><ArrowRight size={16}/></Link>}<button className="icon-button" title="Edit post" onClick={()=>startEdit(p)}><Pencil size={15}/></button><button className="icon-button danger" title="Delete post" onClick={()=>deletePost(p.id)}><Trash2 size={15}/></button></div>):<div className="empty-state"><BookOpen/><p>No posts have been created.</p></div>}</section></div>:tab==='comments'?<section className="admin-panel user-panel"><div className="admin-panel-head"><div><h2>Comment moderation</h2><p>Review reader comments before publication.</p></div></div>{comments.length?comments.map(c=><article className="admin-comment-card" key={c.id}><div className="admin-comment-author"><ProfileAvatar user={{display_name:c.author_name,avatar_url:c.avatar_url}} size={34}/><div><b>{c.author_name||'Reader'}</b><small>On {posts.find(p=>p.id===c.post_id)?.title||'a post'}</small></div><span className={c.approved?'status-dot published':'status-dot'} title={c.approved?'Published':'Pending review'}/><button className="icon-button" onClick={()=>moderateComment(c,!c.approved)} title={c.approved?'Hide comment':'Approve comment'}>{c.approved?<X size={16}/>:<Check size={16}/>}</button><button className="icon-button danger" onClick={()=>api.admin.deleteComment(c.id).then(()=>setComments(current=>current.filter(item=>item.id!==c.id))).catch(()=>setError('Could not delete comment.'))} title="Delete comment"><Trash2 size={15}/></button></div><p className="admin-comment-body">{c.body}</p></article>):<div className="empty-state"><MessageCircle/><p>No comments yet.</p></div>}</section>:<section className="admin-panel user-panel"><div className="admin-panel-head"><div><h2>Accounts</h2><p>Edit profile details or remove an account. Roles are read-only here.</p></div></div>{users.map(user=><article className="admin-user-card" key={user.id}><div className="admin-user-row"><ProfileAvatar user={user} size={42}/><div className="admin-user-details"><b>{user.display_name||user.email||'Toolify user'}</b><small>{user.email||'Email unavailable'} · Joined {new Date(user.created_at).toLocaleDateString()}</small><span className="role-badge">{user.role}</span></div><div className="admin-user-actions"><button className="icon-button" title="Edit profile" aria-label={`Edit ${user.email}`} onClick={()=>startEditUser(user)}><Pencil size={15}/></button><button className="icon-button danger" title="Delete account" aria-label={`Delete ${user.email}`} onClick={()=>deleteUser(user)} disabled={user.id===session.user.id}><Trash2 size={15}/></button></div></div>{editingUser===user.id&&<form className="admin-user-edit" onSubmit={saveUser}><label className="field-label">Display name<input className="text-input" maxLength={80} value={userForm.display_name} onChange={event=>setUserForm({...userForm,display_name:event.target.value})}/></label><label className="field-label">Bio<textarea className="text-input" rows="3" maxLength={500} value={userForm.bio} onChange={event=>setUserForm({...userForm,bio:event.target.value})}/></label><div className="admin-user-edit-actions"><button className="button button-outline" type="button" onClick={()=>setEditingUser(null)}>Cancel</button><button className="button button-primary" disabled={userSaving}>{userSaving?'Saving…':'Save profile'}</button></div></form>}</article>)}</section>}</div>
+}
+
+function Dashboard({session}) {
+  const [jobs,setJobs]=useState([])
+  const [loading,setLoading]=useState(true)
+  const [error,setError]=useState('')
+  usePageMeta({title:'My Saved PDF Files — Toolify',description:'Manage and download your recently saved PDF files.',path:'/dashboard',indexable:false})
+
+  useEffect(()=>{
+    let active=true
+    if(!session){setLoading(false);return()=>{active=false}}
+    api.jobs.list().then(items=>{if(active)setJobs(items)}).catch(requestError=>{
+      if(active)setError(requestError.response?.data?.error||'Could not load your recent files.')
+    }).finally(()=>{if(active)setLoading(false)})
+    return()=>{active=false}
+  },[session?.user?.id])
+
+  async function download(job){
+    setError('')
+    try{await api.jobs.download(job)}
+    catch(requestError){setError(requestError.response?.data?.error||'This file may have expired.')}
+  }
+  async function remove(job){
+    setError('')
+    try{await api.jobs.remove(job.id);setJobs(current=>current.filter(item=>item.id!==job.id))}
+    catch(requestError){setError(requestError.response?.data?.error||'Could not delete this saved file.')}
+  }
+  if(!session)return <div className="page-wrap account-page"><PageMeta title="My Saved PDF Files — Toolify" description="Manage and download your recently saved PDF files." path="/dashboard" indexable={false}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>My files</div><div className="account-hero"><span className="tool-icon violet"><LockKeyhole/></span><div className="section-kicker">OPTIONAL ACCOUNT</div><h1>Keep your recent work close.</h1><p>Sign in to save finished files privately and see recent jobs.</p><Link className="button button-primary" to="/login">Sign in <ArrowRight size={16}/></Link></div></div>
+  return <div className="page-wrap account-page"><PageMeta title="My Saved PDF Files — Toolify" description="Manage and download your recently saved PDF files." path="/dashboard" indexable={false}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>My files</div><div className="account-heading"><div style={{alignItems:'center',display:'flex',gap:16}}><ProfileAvatar user={session.user} size={56}/><div><div className="section-kicker">YOUR WORKSPACE</div><h1>Your recent files.</h1><p>{session.user.email}</p></div></div><Link className="button button-primary" to="/all-tools">Choose a tool <ArrowRight size={16}/></Link></div>{error&&<div className="alert alert-error">{error}</div>}<div className="jobs-card"><div className="jobs-head"><b>Saved outputs</b><span>{jobs.length} recent {jobs.length===1?'file':'files'}</span></div>{loading?<div className="empty-state"><LoaderCircle className="spin"/><p>Loading your files…</p></div>:!jobs.length?<div className="empty-state"><Files/><h3>Nothing saved yet</h3><p>After processing, choose “Save to my files” to keep an output here.</p><Link className="text-link" to="/all-tools">Browse available tools <ArrowRight size={15}/></Link></div>:<div>{jobs.map(job=><div className="job-row" key={job.id}><span className="file-type"><FileText size={18}/></span><span className="file-info"><b>{job.output_name}</b><small>{labelTool(job.tool)} · {formatBytes(Number(job.output_bytes))} · Expires {new Date(job.expires_at).toLocaleString()}</small></span><button className="button button-outline button-small" onClick={()=>download(job)}><ArrowDown size={14}/> Download</button><button className="remove-file" aria-label={'Delete '+job.output_name} onClick={()=>remove(job)}><X size={16}/></button></div>)}</div>}</div><p className="account-retention"><Clock3 size={14}/> Saved files are removed automatically after the 24-hour retention period.</p></div>
+}
+function InfoPage({title,text}){
+  const location=useLocation()
+  usePageMeta({title:title+' — Toolify',description:text.slice(0,155),path:location.pathname,indexable:!['Page not found','Article not found','Tool not found'].includes(title)})
+  return <div className="page-wrap info-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>{title}</div><div className="info-card"><div className="section-kicker">TOOLIFY</div><h1>{title}</h1><p>{text}</p><Link className="button button-primary" to="/all-tools">Explore available tools <ArrowRight size={16}/></Link></div></div>
+}
+function Footer(){return <footer className="footer"><div className="footer-main"><div className="footer-brand"><Link className="brand" to="/"><span className="brand-mark"><FileText size={20}/></span><span>toolify<span className="brand-dot">.</span></span></Link><p>Little PDF jobs, a little easier.</p><Link className="footer-explore" to="/all-tools"><Sparkles size={15}/> Find your next tool <ArrowRight size={14}/></Link></div><div className="footer-links"><div><b><LayoutGrid size={14}/> THE TOOLS</b><Link to="/all-tools">All tools</Link><Link to="/ai-pdf">AI PDF assistant</Link><Link to="/merge-pdf">Merge PDF</Link><Link to="/split-pdf">Split PDF</Link><Link to="/jpg-to-pdf">JPG to PDF</Link></div><div><b><BookOpen size={14}/> THE DETAILS</b><Link to="/blog">Journal</Link><Link to="/about">About</Link><Link to="/privacy-policy">Privacy</Link><Link to="/security">Security</Link></div></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} Toolify. Made for your everyday PDF tasks.</span><span><LockKeyhole size={13}/> Files are processed securely by the Toolify server.</span></div></footer>}
+function move(list,from,to){if(to<0||to>=list.length)return list;const copy=[...list];const [item]=copy.splice(from,1);copy.splice(to,0,item);return copy}
+function parsePageSelection(value,total){const pages=new Set();if(!value||!total)return pages;for(const part of value.split(',')){const match=part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);if(!match)continue;const start=Number(match[1]);const end=Number(match[2]||match[1]);if(start<1||end<start||end>total)continue;for(let page=start;page<=end;page++)pages.add(page)}return pages}
+function formatBytes(bytes){if(!bytes)return '0 B';const units=['B','KB','MB','GB'];const exp=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),units.length-1);return `${(bytes/1024**exp).toFixed(exp?1:0)} ${units[exp]}`}
+function labelTool(slug){return tools.find(t=>t.slug===slug)?.name||slug}
+
+export default App
+
