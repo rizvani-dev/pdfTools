@@ -1,6 +1,9 @@
 import axios from 'axios'
 
-const baseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
+const configuredBaseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+const baseURL = configuredBaseURL === '/api' || configuredBaseURL.endsWith('/api')
+  ? configuredBaseURL
+  : `${configuredBaseURL}/api`
 const SESSION_KEY = 'toolify.session.v1'
 const client = axios.create({ baseURL, timeout: 120_000, headers: { Accept: 'application/json' } })
 let refreshRequest

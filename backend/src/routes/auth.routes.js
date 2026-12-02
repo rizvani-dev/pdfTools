@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { normalizePublicMediaUrl, supabaseAdmin, supabaseAuth } from '../lib/supabase.js'
+import { getAllowedOrigins } from '../lib/origins.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
 import { validate } from '../middleware/validation.js'
 
@@ -25,8 +26,7 @@ function sessionResult(session) {
 
 authRouter.post('/register', validate(credentials), async (req, res, next) => {
   try {
-    const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
-      .split(',').map(value => value.trim()).filter(Boolean)
+    const allowedOrigins = getAllowedOrigins()
     const requestOrigin = req.get('origin')
     const origin = allowedOrigins.includes(requestOrigin) ? requestOrigin : allowedOrigins[0]
     const { data, error } = await supabaseAuth.auth.signUp({
@@ -91,7 +91,7 @@ authRouter.post('/password-reset', async (req, res, next) => {
   try {
     const parsed = z.object({ email: z.email().trim().toLowerCase() }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: 'Enter a valid email address.' })
-    const origin = process.env.CLIENT_ORIGIN?.split(',')[0]?.trim() || 'http://localhost:5173'
+    const origin = getAllowedOrigins()[0]
     await supabaseAuth.auth.resetPasswordForEmail(parsed.data.email, { redirectTo: `${origin}/auth/callback` })
     return res.json({ message: 'If that account exists, a password reset link is on its way.' })
   } catch (error) { return next(error) }

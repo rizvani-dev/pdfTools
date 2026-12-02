@@ -17,13 +17,13 @@ import { toolsRouter } from './routes/tools.routes.js'
 import { toolLikesRouter } from './routes/tool-likes.routes.js'
 import { errorHandler } from './middleware/validation.js'
 import { requireSupabase } from './lib/supabase.js'
+import { getAllowedOrigins } from './lib/origins.js'
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
 
 const app = express()
 const port = Number(process.env.PORT || 4000)
-const allowedOrigins = new Set((process.env.CLIENT_ORIGIN || 'http://localhost:5173')
-  .split(',').map(origin => origin.trim()).filter(Boolean))
+const allowedOrigins = new Set(getAllowedOrigins())
 
 app.disable('x-powered-by')
 app.set('trust proxy', 1)
