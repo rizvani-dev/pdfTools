@@ -1,6 +1,11 @@
 import axios from 'axios'
 
-const configuredBaseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
+if (import.meta.env.PROD && (!configuredApiUrl || !/^https:\/\//i.test(configuredApiUrl))) {
+  throw new Error('Production requires VITE_API_URL to be the HTTPS URL of the backend API, including /api.')
+}
+
+const configuredBaseURL = (configuredApiUrl || '/api').replace(/\/+$/, '')
 const baseURL = configuredBaseURL === '/api' || configuredBaseURL.endsWith('/api')
   ? configuredBaseURL
   : `${configuredBaseURL}/api`
@@ -9,6 +14,11 @@ const client = axios.create({ baseURL, timeout: 120_000, headers: { Accept: 'app
 let refreshRequest
 let blogListCache
 let blogListCacheAt = 0
+
+function networkErrorMessage() {
+  const origin = globalThis.location?.origin || 'this site'
+  return `Could not reach the Toolify API. Check that the backend is online, VITE_API_URL is correct, and Railway CLIENT_ORIGIN allows ${origin}.`
+}
 
 export function getAuthSession() {
   try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') } catch { return null }
@@ -27,6 +37,7 @@ client.interceptors.request.use(config => {
 })
 
 client.interceptors.response.use(response => response, async error => {
+  if (!error.response && error.request) error.message = networkErrorMessage()
   const request = error.config
   const skipped = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/session', '/auth/password-reset']
   if (error.response?.status === 401 && request?._retried) setAuthSession(null)
@@ -52,6 +63,7 @@ client.interceptors.response.use(response => response, async error => {
 })
 
 function errorMessage(error, fallback = 'The request could not be completed.') {
+  if (!error.response && error.request) return networkErrorMessage()
   return error.response?.data?.error || error.message || fallback
 }
 
