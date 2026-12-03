@@ -1,14 +1,12 @@
+const defaultOrigins = ['https://toolify-pdf.vercel.app']
+
 export function getAllowedOrigins() {
   const configuredOrigins = process.env.CLIENT_ORIGIN
   if (!configuredOrigins?.trim()) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('CLIENT_ORIGIN must contain the allowed frontend origin(s) in production.')
-    }
-    return ['http://localhost:5173']
+    return [...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:5173']), ...defaultOrigins]
   }
 
-  const origins = configuredOrigins.split(',').map(origin => origin.trim()).filter(Boolean)
-  if (!origins.length) throw new Error('CLIENT_ORIGIN must contain at least one valid origin.')
+  const origins = configuredOrigins.split(/[,\r\n]+/).map(origin => origin.trim()).filter(Boolean)
 
   for (const origin of origins) {
     let parsed
@@ -17,10 +15,10 @@ export function getAllowedOrigins() {
     } catch {
       throw new Error('CLIENT_ORIGIN entries must be exact http(s) origins without paths or wildcards.')
     }
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) {
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) {
       throw new Error('CLIENT_ORIGIN entries must be exact http(s) origins without paths or wildcards.')
     }
   }
 
-  return origins
+  return [...new Set([...defaultOrigins, ...origins.map(origin => new URL(origin).origin)])]
 }

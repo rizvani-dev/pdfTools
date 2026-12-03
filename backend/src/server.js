@@ -50,10 +50,14 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
   exposedHeaders: ['X-Output-Filename', 'Content-Disposition', 'X-Compression-Target-KB', 'X-Compression-Target-Met'],
   maxAge: 600,
+  optionsSuccessStatus: 204,
 }))
 app.use((req, res, next) => {
   const origin = req.get('origin')
-  if (origin && !allowedOrigins.has(origin)) return res.status(403).json({ error: 'This application origin is not allowed.' })
+  if (origin && !allowedOrigins.has(origin)) {
+    console.warn(`[cors] rejected origin ${origin}`)
+    return res.status(403).json({ error: 'This application origin is not allowed.' })
+  }
   return next()
 })
 app.use(express.json({ limit: '1mb' }))
