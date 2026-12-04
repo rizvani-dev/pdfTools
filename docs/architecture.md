@@ -2,7 +2,7 @@
 
 ```text
 React/Vite frontend (Vercel)
-  └── Axios + bearer session ── HTTPS ──> Express API (serv00)
+  └── Axios + bearer session ── HTTPS ──> Express API (Railway)
                                             ├── Supabase Auth
                                             ├── Supabase Postgres (service role)
                                             ├── Supabase Storage (service role)
@@ -31,4 +31,4 @@ Public blog reads and blog/profile image uploads and delivery are served by the 
 
 ## Deployment boundary
 
-The Vercel build requires the repository root because the frontend is an npm workspace. The backend folder is deployed as the contents of serv00's `public_nodejs` directory. `VITE_API_URL` and `VITE_SITE_URL` are public build-time variables. `SUPABASE_SERVICE_ROLE_KEY` remains in the serv00 `.env` only. See [`deployment.md`](deployment.md) for setup and limits.
+Vercel's project root is `frontend/`; Railway's service root is `backend/`. `VITE_API_URL` and `VITE_SITE_URL` are public build-time variables. `SUPABASE_SERVICE_ROLE_KEY` remains in Railway's private environment only. See [`deployment.md`](deployment.md) for setup and limits.
