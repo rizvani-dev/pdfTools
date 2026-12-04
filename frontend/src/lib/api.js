@@ -10,6 +10,8 @@ const baseURL = configuredBaseURL === '/api' || configuredBaseURL.endsWith('/api
   ? configuredBaseURL
   : `${configuredBaseURL}/api`
 const SESSION_KEY = 'toolify.session.v1'
+const PUBLIC_CACHE_TTL = 60_000
+const publicGetCache = new Map()
 const client = axios.create({ baseURL, timeout: 120_000, headers: { Accept: 'application/json' } })
 let refreshRequest
 let blogListCache
@@ -21,13 +23,27 @@ function networkErrorMessage() {
 }
 
 export function getAuthSession() {
+  try { const persistent = localStorage.getItem(SESSION_KEY); if (persistent) return JSON.parse(persistent) } catch { /* Fall back to this tab if persistent storage is unavailable. */ }
   try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') } catch { return null }
 }
 
 export function setAuthSession(session) {
-  if (session?.access_token && session?.refresh_token) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
-  else sessionStorage.removeItem(SESSION_KEY)
+  if (session?.access_token && session?.refresh_token) {
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); sessionStorage.removeItem(SESSION_KEY) }
+    catch { sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)) }
+  } else {
+    try { localStorage.removeItem(SESSION_KEY) } catch { /* Persistent storage may be disabled. */ }
+    try { sessionStorage.removeItem(SESSION_KEY) } catch { /* Storage may be disabled. */ }
+  }
   window.dispatchEvent(new Event('toolify:auth-change'))
+}
+
+async function cachedPublicGet(key, request) {
+  const cached = publicGetCache.get(key)
+  if (cached && Date.now() - cached.at < PUBLIC_CACHE_TTL) return cached.value
+  const value = await request()
+  publicGetCache.set(key, { value, at: Date.now() })
+  return value
 }
 
 client.interceptors.request.use(config => {
@@ -136,9 +152,12 @@ export const api = {
       body.append('image', file)
       return (await client.post('/profile/avatar', body)).data.profile
     },
+    public: async username => (await client.get(`/profile/public/${encodeURIComponent(username)}`)).data.profile,
+    search: async query => (await client.get('/profile/search', { params: { q: query } })).data.profiles,
+    like: async (username, liked) => (await client.put(`/profile/public/${encodeURIComponent(username)}/like`, { liked })).data,
   },
   jobs: {
-    list: async () => (await client.get('/jobs')).data.jobs,
+    list: async () => (await client.get('/jobs')).data,
     save: async (blob, metadata, onUploadProgress) => {
       const body = new FormData()
       body.append('output', blob, metadata.output_name)
@@ -154,6 +173,7 @@ export const api = {
       })).data.job
     },
     remove: id => client.delete(`/jobs/${encodeURIComponent(id)}`),
+    createShare: async id => (await client.post(`/jobs/${encodeURIComponent(id)}/share`)).data.share,
     download: async job => {
       try {
         const response = await client.get(`/jobs/${encodeURIComponent(job.id)}/download`, { responseType: 'blob' })
@@ -174,14 +194,15 @@ export const api = {
   },
   blog: {
     list: async () => {
-      if (blogListCache && Date.now() - blogListCacheAt < 60_000) return blogListCache
-      const posts = (await client.get('/blog')).data.posts
+      if (blogListCache && Date.now() - blogListCacheAt < PUBLIC_CACHE_TTL) return blogListCache
+      const posts = await cachedPublicGet('blog:list', async () => (await client.get('/blog')).data.posts)
       blogListCache = posts
       blogListCacheAt = Date.now()
       return posts
     },
     get: async slug => (await client.get(`/blog/${encodeURIComponent(slug)}`)).data,
     like: async (postId, liked) => (await client.put(`/blog/${encodeURIComponent(postId)}/like`, { liked })).data,
+    view: async postId => (await client.post(`/blog/${encodeURIComponent(postId)}/view`)).data,
     comment: async (postId, body) => (await client.post(`/blog/${encodeURIComponent(postId)}/comments`, { body })).data,
   },
   admin: {

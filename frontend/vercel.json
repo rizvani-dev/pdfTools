@@ -1,6 +1,11 @@
 {
   "rewrites": [
     {
+      "source": "/u/:username",
+      "has": [{ "type": "header", "key": "user-agent", "value": ".*(facebookexternalhit|WhatsApp|Twitterbot|LinkedInBot|TelegramBot).*" }],
+      "destination": "https://pdftools-production-2045920f.up.railway.app/api/profile/share/:username"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

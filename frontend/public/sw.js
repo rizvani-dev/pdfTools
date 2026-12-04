@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toolify-shell-v1'
+const CACHE_NAME = 'toolify-shell-v2'
 const APP_SHELL = ['/', '/manifest.webmanifest', '/toolify-icon.svg', '/toolify-icon-192.png', '/toolify-icon-512.png']
 
 self.addEventListener('install', event => {
