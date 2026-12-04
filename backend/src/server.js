@@ -12,7 +12,8 @@ import { authRouter } from './routes/auth.routes.js'
 import { blogRouter } from './routes/blog.routes.js'
 import { jobsRouter } from './routes/jobs.routes.js'
 import { mediaRouter } from './routes/media.routes.js'
-import { profileRouter } from './routes/profile.routes.js'
+import { profileRouter, publicProfileRouter } from './routes/profile.routes.js'
+import { shareRouter } from './routes/share.routes.js'
 import { toolsRouter } from './routes/tools.routes.js'
 import { toolLikesRouter } from './routes/tool-likes.routes.js'
 import { errorHandler } from './middleware/validation.js'
@@ -76,7 +77,9 @@ app.use('/api/ai', aiRouter)
 app.use('/api/tool-likes', requireSupabase, toolLikesRouter)
 app.use('/api/jobs', requireSupabase, jobsRouter)
 app.use('/api/media', requireSupabase, mediaRouter)
+app.use('/api/profile', requireSupabase, publicProfileRouter)
 app.use('/api/profile', requireSupabase, profileRouter)
+app.use('/api/share', requireSupabase, shareRouter)
 app.use('/api/blog', requireSupabase, blogRouter)
 app.use('/api/admin', requireSupabase, adminRouter)
 app.use('/api/*path', (_req, res) => res.status(404).json({ error: 'API endpoint not found.' }))

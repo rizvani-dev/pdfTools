@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import multer from 'multer'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { supabaseAdmin } from '../lib/supabase.js'
 import { toolifyFilename } from '../lib/filenames.js'
@@ -17,16 +17,20 @@ jobsRouter.use(requireAuth)
 
 jobsRouter.get('/', async (req, res, next) => {
   try {
-    const { data, error } = await supabaseAdmin.from('jobs')
-      .select('id,tool,output_name,output_bytes,created_at,expires_at')
-      .eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(50)
+    const [{ data, error }, { data: storageUsedBytes, error: storageError }] = await Promise.all([
+      supabaseAdmin.from('jobs').select('id,tool,output_name,output_bytes,created_at')
+        .eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(50),
+      supabaseAdmin.rpc('get_saved_storage_usage', { request_user_id: req.user.id }),
+    ])
     if (error) throw error
-    return res.json({ jobs: data || [] })
+    if (storageError) throw storageError
+    return res.json({ jobs: data || [], storage_used_bytes: Number(storageUsedBytes || 0), storage_limit_bytes: 100 * 1024 * 1024 })
   } catch (error) { return next(error) }
 })
 
 jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
   let storagePath
+  let reservationId
   try {
     const metadata = z.object({
       tool: z.string().refine(value => allowedTools.has(value)),
@@ -41,7 +45,19 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
     if (!req.file || req.file.mimetype !== 'application/pdf' || req.file.buffer.subarray(0, 5).toString() !== '%PDF-') {
       return res.status(400).json({ error: 'Choose a valid PDF output to save.' })
     }
-    if (req.file.size > MAX_SAVED_FILE_BYTES) return res.status(413).json({ error: 'This output exceeds the 50 MB account storage limit. Download it to your device instead.' })
+    if (req.file.size > MAX_SAVED_FILE_BYTES) return res.status(413).json({ error: 'This output exceeds the 50 MB per-file limit. Download it to your device instead.' })
+
+    const { data: reservation, error: reservationError } = await supabaseAdmin.rpc('reserve_saved_storage', {
+      request_user_id: req.user.id,
+      requested_bytes: req.file.size,
+    })
+    if (reservationError) {
+      if (reservationError.message?.includes('storage_quota_exceeded')) {
+        return res.status(413).json({ error: 'Your account has reached its 100 MB saved-file limit. Delete a saved file to make room.' })
+      }
+      throw reservationError
+    }
+    reservationId = reservation
 
     storagePath = `${req.user.id}/${randomUUID()}.pdf`
     const { error: uploadError } = await supabaseAdmin.storage.from('pdf-files').upload(storagePath, req.file.buffer, {
@@ -50,6 +66,8 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
     if (uploadError) {
       const status = Number(uploadError.statusCode || uploadError.status)
       await supabaseAdmin.storage.from('pdf-files').remove([storagePath]).catch(() => {})
+      await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
+      reservationId = null
       if (status === 413) return res.status(413).json({ error: 'Private storage rejected this file because it exceeds the configured size limit. Download it to your device instead.' })
       if (status === 408 || status === 429 || status >= 500) {
         return res.status(503).json({ error: 'Private storage is temporarily unavailable. Your finished download is still ready; please try saving again shortly.' })
@@ -68,11 +86,14 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
       storage_path: storagePath,
     }
     const { data, error } = await supabaseAdmin.from('jobs').insert(row)
-      .select('id,tool,output_name,output_bytes,created_at,expires_at').single()
+      .select('id,tool,output_name,output_bytes,created_at').single()
     if (error) throw error
+    await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
+    reservationId = null
     return res.status(201).json({ job: data })
   } catch (error) {
     if (storagePath) await supabaseAdmin.storage.from('pdf-files').remove([storagePath]).catch(() => {})
+    if (reservationId) await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
     return next(error)
   }
 })
@@ -96,6 +117,20 @@ jobsRouter.get('/:id/download', async (req, res, next) => {
       'X-Content-Type-Options': 'nosniff',
     })
     return res.send(bytes)
+  } catch (error) { return next(error) }
+})
+
+jobsRouter.post('/:id/share', async (req, res, next) => {
+  try {
+    const { data: job, error: jobError } = await supabaseAdmin.from('jobs')
+      .select('id,output_name,storage_path').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle()
+    if (jobError) throw jobError
+    if (!job?.storage_path) return res.status(404).json({ error: 'Saved file not found.' })
+    const token = randomBytes(24).toString('base64url')
+    const { error } = await supabaseAdmin.from('file_shares').insert({ token, job_id: job.id, user_id: req.user.id })
+    if (error) throw error
+    const apiOrigin = (process.env.PUBLIC_API_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '').replace(/\/api$/, '')
+    return res.status(201).json({ share: { url: `${apiOrigin}/api/share/${token}` } })
   } catch (error) { return next(error) }
 })
 

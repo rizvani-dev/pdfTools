@@ -5,12 +5,12 @@ import { normalizePublicMediaUrl, supabaseAdmin } from '../lib/supabase.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
 
 export const blogRouter = Router()
-const publicPostFields = 'id,title,slug,excerpt,content,published_at,created_at,thumbnail_url,tags'
+const publicPostFields = 'id,title,slug,excerpt,content,published_at,created_at,thumbnail_url,tags,view_count'
 
 blogRouter.get('/', async (_req, res, next) => {
   try {
     const { data, error } = await supabaseAdmin.from('blog_posts')
-      .select('id,title,slug,excerpt,published_at,created_at,thumbnail_url,tags')
+      .select('id,title,slug,excerpt,published_at,created_at,thumbnail_url,tags,view_count')
       .eq('status', 'published').order('published_at', { ascending: false }).limit(100)
     if (error) throw error
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300')
@@ -48,12 +48,22 @@ blogRouter.get('/:slug', optionalAuth, async (req, res, next) => {
     return res.json({
       post,
       likes: count || 0,
+      views: Number(post.view_count || 0),
       liked: Boolean(liked.data),
       comments: (comments || []).map(({ id, user_id, body, created_at }) => {
         const author = authors.get(user_id)
         return { id, body, created_at, author_name: author?.display_name || author?.email?.split('@')[0] || 'Reader', avatar_url: normalizePublicMediaUrl(author?.avatar_url) }
       }),
     })
+  } catch (error) { return next(error) }
+})
+
+blogRouter.post('/:postId/view', async (req, res, next) => {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('increment_blog_post_views', { post_uuid: req.params.postId })
+    if (error) throw error
+    if (!data) return res.status(404).json({ error: 'Article not found.' })
+    return res.json({ views: Number(data) })
   } catch (error) { return next(error) }
 })
 

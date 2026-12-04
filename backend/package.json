@@ -8,7 +8,7 @@
     "dev": "node --watch src/server.js",
     "start": "node app.js",
     "test": "node --test",
-    "cleanup:expired": "node src/scripts/cleanup-expired.js"
+    "cleanup:reservations": "node src/scripts/cleanup-reservations.js"
   },
   "engines": {
     "node": ">=22.13.0"
