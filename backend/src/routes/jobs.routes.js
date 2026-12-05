@@ -10,6 +10,7 @@ import { requireAuth } from '../middleware/auth.js'
 // oversized upload is rejected before it is buffered into server memory.
 const MAX_SAVED_FILE_BYTES = 50 * 1024 * 1024
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_SAVED_FILE_BYTES, files: 1 } })
+const savedTypes = new Set(['application/pdf', 'application/zip', 'text/plain', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])
 const allowedTools = new Set(['merge-pdf', 'split-pdf', 'rotate-pdf', 'jpg-to-pdf', 'images-to-pdf', 'compress-pdf', 'watermark-pdf', 'page-numbers', 'extract-pdf-pages', 'delete-pdf-pages', 'organize-pdf', 'pdf-to-text', 'pdf-to-jpg', 'pdf-to-png', 'pdf-to-word', 'word-to-pdf', 'protect-pdf', 'unlock-pdf'])
 
 export const jobsRouter = Router()
@@ -18,7 +19,7 @@ jobsRouter.use(requireAuth)
 jobsRouter.get('/', async (req, res, next) => {
   try {
     const [{ data, error }, { data: storageUsedBytes, error: storageError }] = await Promise.all([
-      supabaseAdmin.from('jobs').select('id,tool,output_name,output_bytes,created_at')
+      supabaseAdmin.from('jobs').select('id,tool,output_name,output_mime,output_bytes,created_at')
         .eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(50),
       supabaseAdmin.rpc('get_saved_storage_usage', { request_user_id: req.user.id }),
     ])
@@ -35,6 +36,7 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
     const metadata = z.object({
       tool: z.string().refine(value => allowedTools.has(value)),
       output_name: z.string().min(1).max(180),
+      output_mime: z.string().refine(value => savedTypes.has(value)),
       input_names: z.preprocess(value => {
         if (typeof value !== 'string') return null
         try { return JSON.parse(value) } catch { return null }
@@ -42,8 +44,11 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
       input_bytes: z.coerce.number().int().min(0).max(100 * 1024 * 1024),
     }).safeParse(req.body)
     if (!metadata.success) return res.status(400).json({ error: 'Saved file details are invalid.' })
-    if (!req.file || req.file.mimetype !== 'application/pdf' || req.file.buffer.subarray(0, 5).toString() !== '%PDF-') {
-      return res.status(400).json({ error: 'Choose a valid PDF output to save.' })
+    const validSignature = req.file && (metadata.data.output_mime === 'application/pdf'
+      ? req.file.buffer.subarray(0, 5).toString() === '%PDF-'
+      : metadata.data.output_mime === 'text/plain' || req.file.buffer.subarray(0, 2).toString() === 'PK')
+    if (!req.file || req.file.mimetype !== metadata.data.output_mime || !validSignature) {
+      return res.status(400).json({ error: 'Choose a valid finished file to save.' })
     }
     if (req.file.size > MAX_SAVED_FILE_BYTES) return res.status(413).json({ error: 'This output exceeds the 50 MB per-file limit. Download it to your device instead.' })
 
@@ -59,9 +64,11 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
     }
     reservationId = reservation
 
-    storagePath = `${req.user.id}/${randomUUID()}.pdf`
+    const safeOutputName = toolifyFilename(metadata.data.output_name)
+    const extension = safeOutputName.includes('.') ? safeOutputName.split('.').pop().toLowerCase() : 'bin'
+    storagePath = `${req.user.id}/${randomUUID()}.${extension}`
     const { error: uploadError } = await supabaseAdmin.storage.from('pdf-files').upload(storagePath, req.file.buffer, {
-      contentType: 'application/pdf', upsert: false,
+      contentType: metadata.data.output_mime, upsert: false,
     })
     if (uploadError) {
       const status = Number(uploadError.statusCode || uploadError.status)
@@ -81,12 +88,13 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
       status: 'completed',
       input_names: metadata.data.input_names,
       input_bytes: metadata.data.input_bytes,
-      output_name: toolifyFilename(metadata.data.output_name),
+      output_name: safeOutputName,
+      output_mime: metadata.data.output_mime,
       output_bytes: req.file.size,
       storage_path: storagePath,
     }
     const { data, error } = await supabaseAdmin.from('jobs').insert(row)
-      .select('id,tool,output_name,output_bytes,created_at').single()
+      .select('id,tool,output_name,output_mime,output_bytes,created_at').single()
     if (error) throw error
     await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
     reservationId = null
@@ -100,7 +108,7 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
 
 jobsRouter.get('/:id/download', async (req, res, next) => {
   try {
-    const { data: job, error } = await supabaseAdmin.from('jobs').select('output_name,storage_path')
+    const { data: job, error } = await supabaseAdmin.from('jobs').select('output_name,output_mime,storage_path')
       .eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle()
     if (error) throw error
     if (!job?.storage_path) return res.status(404).json({ error: 'Saved file not found.' })
@@ -109,7 +117,7 @@ jobsRouter.get('/:id/download', async (req, res, next) => {
     const bytes = Buffer.from(await data.arrayBuffer())
     const outputName = toolifyFilename(job.output_name)
     res.set({
-      'Content-Type': 'application/pdf',
+      'Content-Type': job.output_mime || 'application/pdf',
       'Content-Length': String(bytes.length),
       'Content-Disposition': `attachment; filename="${outputName}"`,
       'X-Output-Filename': encodeURIComponent(outputName),
@@ -129,8 +137,8 @@ jobsRouter.post('/:id/share', async (req, res, next) => {
     const token = randomBytes(24).toString('base64url')
     const { error } = await supabaseAdmin.from('file_shares').insert({ token, job_id: job.id, user_id: req.user.id })
     if (error) throw error
-    const apiOrigin = (process.env.PUBLIC_API_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '').replace(/\/api$/, '')
-    return res.status(201).json({ share: { url: `${apiOrigin}/api/share/${token}` } })
+    const siteOrigin = (process.env.PUBLIC_SITE_URL || req.get('origin') || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')
+    return res.status(201).json({ share: { url: `${siteOrigin}/share/${token}` } })
   } catch (error) { return next(error) }
 })
 

@@ -103,6 +103,22 @@ profileRouter.get('/', async (req, res, next) => {
   } catch (error) { return next(error) }
 })
 
+profileRouter.get('/likes', async (req, res, next) => {
+  try {
+    const { data, error } = await supabaseAdmin.from('profile_likes')
+      .select('user_id,created_at')
+      .eq('profile_id', req.user.id).order('created_at', { ascending: false }).limit(100)
+    if (error) throw error
+    const ids = (data || []).map(item => item.user_id)
+    const { data: profiles, error: profileError } = ids.length
+      ? await supabaseAdmin.from('profiles').select('id,username,display_name,avatar_url').in('id', ids)
+      : { data: [], error: null }
+    if (profileError) throw profileError
+    const byId = new Map((profiles || []).map(profile => [profile.id, profile]))
+    return res.json({ likes: (data || []).map(item => ({ ...byId.get(item.user_id), avatar_url: normalizePublicMediaUrl(byId.get(item.user_id)?.avatar_url), created_at: item.created_at })).filter(item => item.username) })
+  } catch (error) { return next(error) }
+})
+
 profileRouter.patch('/', async (req, res, next) => {
   try {
     const parsed = z.object({

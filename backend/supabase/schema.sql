@@ -31,6 +31,7 @@ create table if not exists public.jobs (
 );
 
 alter table public.jobs drop column if exists expires_at;
+alter table public.jobs add column if not exists output_mime text not null default 'application/pdf';
 
 -- Replace the original, narrower tool constraint.
 alter table public.jobs drop constraint if exists jobs_tool_check;
@@ -627,13 +628,13 @@ values (
     'pdf-files',
     false,
     52428800,
-    array['application/pdf']
+    array['application/pdf','application/zip','text/plain','application/vnd.openxmlformats-officedocument.wordprocessingml.document']
 )
 on conflict (id) do update
 set
     public = false,
     file_size_limit = 52428800,
-    allowed_mime_types = array['application/pdf'];
+    allowed_mime_types = array['application/pdf','application/zip','text/plain','application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
 
 drop policy if exists "User owns stored files" on storage.objects;
 drop policy if exists "User uploads into own folder" on storage.objects;

@@ -23,7 +23,7 @@ import { getAllowedOrigins } from './lib/origins.js'
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
 
 const app = express()
-const port = Number(process.env.PORT || 4000)
+const port = Number(process.env.PORT || 3000)
 const allowedOrigins = new Set(getAllowedOrigins())
 
 app.disable('x-powered-by')
