@@ -9,6 +9,7 @@
     "preview": "vite preview --config vite.config.js"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "axios": "^1.12.2",
     "dompurify": "^3.2.6",
     "lucide-react": "^0.468.0",

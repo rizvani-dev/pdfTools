@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Analytics } from '@vercel/analytics/react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download, Share2, Eye, UserRound, CalendarDays, Instagram, Facebook, Linkedin, Youtube, Globe, Twitter } from 'lucide-react'
 import { MAX_FILE_BYTES, MAX_FILES } from './lib/limits.js'
@@ -128,6 +129,7 @@ function App() {
     </Routes></main>
     <MobileNavigation session={session}/>
     <Footer/>
+    <Analytics/>
   </div>
 }
 
