@@ -146,6 +146,7 @@ export const api = {
   },
   profile: {
     get: async () => (await client.get('/profile')).data.profile,
+    likes: async () => (await client.get('/profile/likes')).data.likes,
     update: async profile => (await client.patch('/profile', profile)).data.profile,
     uploadAvatar: async file => {
       const body = new FormData()
@@ -163,6 +164,7 @@ export const api = {
       body.append('output', blob, metadata.output_name)
       body.append('tool', metadata.tool)
       body.append('output_name', metadata.output_name)
+      body.append('output_mime', metadata.output_mime)
       body.append('input_names', JSON.stringify(metadata.input_names))
       body.append('input_bytes', String(metadata.input_bytes))
       // Saving sends the finished file to the API and then to private storage.
@@ -191,6 +193,10 @@ export const api = {
         throw new Error(errorMessage(error, 'Could not download this saved file.'))
       }
     },
+  },
+  share: {
+    details: async token => (await client.get(`/share/${encodeURIComponent(token)}/details`)).data.file,
+    downloadUrl: token => `${baseURL}/share/${encodeURIComponent(token)}/download`,
   },
   blog: {
     list: async () => {
@@ -248,7 +254,7 @@ export async function processPdfOnServer(tool, files, options = {}, onUploadProg
     return {
       blob: response.data,
       filename,
-      contentType: response.headers['content-type'] || response.data.type || 'application/pdf',
+      contentType: (response.headers['content-type'] || response.data.type || 'application/pdf').split(';', 1)[0].trim(),
       targetKb: Number(response.headers['x-compression-target-kb']) || null,
       targetMet: response.headers['x-compression-target-met'] === 'true',
     }
