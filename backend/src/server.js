@@ -1,4 +1,6 @@
 import 'dotenv/config'
+import { createServer } from 'node:http'
+import { Server as SocketServer } from 'socket.io'
 import cors from 'cors'
 import express from 'express'
 import helmet from 'helmet'
@@ -16,6 +18,8 @@ import { profileRouter, publicProfileRouter } from './routes/profile.routes.js'
 import { shareRouter } from './routes/share.routes.js'
 import { toolsRouter } from './routes/tools.routes.js'
 import { toolLikesRouter } from './routes/tool-likes.routes.js'
+import { socialRouter, isActiveConversationMember } from './routes/social.routes.js'
+import { setRealtimeServer, userRoom } from './services/realtime.js'
 import { errorHandler } from './middleware/validation.js'
 import { requireSupabase } from './lib/supabase.js'
 import { getAllowedOrigins } from './lib/origins.js'
@@ -79,6 +83,7 @@ app.use('/api/jobs', requireSupabase, jobsRouter)
 app.use('/api/media', requireSupabase, mediaRouter)
 app.use('/api/profile', requireSupabase, publicProfileRouter)
 app.use('/api/profile', requireSupabase, profileRouter)
+app.use('/api/social', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, socialRouter)
 app.use('/api/share', requireSupabase, shareRouter)
 app.use('/api/blog', requireSupabase, blogRouter)
 app.use('/api/admin', requireSupabase, adminRouter)
@@ -86,4 +91,41 @@ app.use('/api/*path', (_req, res) => res.status(404).json({ error: 'API endpoint
 app.use((_req, res) => res.status(404).json({ error: 'Page not found.' }))
 app.use(errorHandler)
 
-app.listen(port, () => console.log(`Toolify API listening on port ${port}`))
+const httpServer = createServer(app)
+const io = new SocketServer(httpServer, {
+  cors: { origin(origin, callback) { callback(null, !origin || allowedOrigins.has(origin)) }, methods: ['GET', 'POST'] },
+  path: '/socket.io',
+})
+setRealtimeServer(io)
+const onlineUsers = new Set()
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token
+    if (!token || !supabaseAdmin) return next(new Error('Authentication required.'))
+    const { data, error } = await supabaseAdmin.auth.getUser(token)
+    if (error || !data.user) return next(new Error('Authentication required.'))
+    socket.user = data.user
+    return next()
+  } catch { return next(new Error('Authentication required.')) }
+})
+io.on('connection', socket => {
+  const uid = socket.user.id
+  socket.join(userRoom(uid))
+  socket.emit('presence:snapshot', [...onlineUsers])
+  if (!onlineUsers.has(uid)) io.emit('presence:update', { user_id: uid, online: true })
+  onlineUsers.add(uid)
+  socket.on('conversation:join', async conversationId => {
+    if (typeof conversationId !== 'string' || !await isActiveConversationMember(conversationId, uid)) return
+    socket.join(`conversation:${conversationId}`)
+  })
+  socket.on('conversation:leave', conversationId => socket.leave(`conversation:${conversationId}`))
+  socket.on('typing', async ({ conversation_id: conversationId, typing } = {}) => {
+    if (typeof conversationId !== 'string' || !await isActiveConversationMember(conversationId, uid)) return
+    socket.to(`conversation:${conversationId}`).emit('typing', { conversation_id: conversationId, user_id: uid, typing: Boolean(typing) })
+  })
+  socket.on('disconnect', async () => {
+    const remaining = await io.in(userRoom(uid)).fetchSockets()
+    if (!remaining.length) { onlineUsers.delete(uid); io.emit('presence:update', { user_id: uid, online: false }) }
+  })
+})
+httpServer.listen(port, () => console.log(`Toolify API listening on port ${port}`))

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { normalizePublicMediaUrl, publicStorageUrl, supabaseAdmin } from '../lib/supabase.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
+import { notifyUser } from '../services/realtime.js'
 
 const imageTypes = new Map([
   ['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'],
@@ -45,7 +46,7 @@ publicProfileRouter.get('/search', async (req, res, next) => {
     if (query.length < 2) return res.json({ profiles: [] })
     const prefix = query.replace(/[\\%_]/g, char => `\\${char}`)
     const { data, error } = await supabaseAdmin.from('profiles')
-      .select('username,display_name,avatar_url,bio,created_at').ilike('username', `${prefix}%`).limit(20)
+      .select('id,username,display_name,avatar_url,bio,created_at').ilike('username', `${prefix}%`).limit(20)
     if (error) throw error
     res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60')
     return res.json({ profiles: (data || []).map(profile => ({ ...profile, avatar_url: normalizePublicMediaUrl(profile.avatar_url) })) })
@@ -81,8 +82,14 @@ publicProfileRouter.put('/public/:username/like', requireAuth, async (req, res, 
     if (!profile) return res.status(404).json({ error: 'Profile not found.' })
     if (profile.id === req.user.id) return res.status(400).json({ error: 'You cannot like your own profile.' })
     if (parsed.data.liked) {
+      const { data: previous, error: previousError } = await supabaseAdmin.from('profile_likes').select('user_id').eq('profile_id', profile.id).eq('user_id', req.user.id).maybeSingle()
+      if (previousError) throw previousError
       const { error } = await supabaseAdmin.from('profile_likes').upsert({ profile_id: profile.id, user_id: req.user.id }, { onConflict: 'profile_id,user_id', ignoreDuplicates: true })
       if (error) throw error
+      if (!previous) {
+        const { data: actor } = await supabaseAdmin.from('profiles').select('username,display_name').eq('id', req.user.id).maybeSingle()
+        await notifyUser(supabaseAdmin, profile.id, { type: 'profile_like', title: 'New profile like', body: `${actor?.display_name || actor?.username || 'Someone'} liked your profile.`, href: '/profile' })
+      }
     } else {
       const { error } = await supabaseAdmin.from('profile_likes').delete().eq('profile_id', profile.id).eq('user_id', req.user.id)
       if (error) throw error

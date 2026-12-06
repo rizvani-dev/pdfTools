@@ -9,14 +9,20 @@ function escapeHtml(value) {
 }
 
 async function getActiveShare(token) {
-  const { data, error } = await supabaseAdmin.from('file_shares')
-    .select('token,job:jobs(output_name,output_mime,storage_path,user_id,output_bytes,created_at)').eq('token', token).maybeSingle()
+  const { data, error } = await supabaseAdmin.from('file_shares').select('token,job_id,user_id,created_at').eq('token', token).maybeSingle()
   if (error) throw error
-  if (!data || !data.job?.storage_path) return null
+  if (!data) return null
+  // Resolve the referenced job explicitly. PostgREST relationship inference
+  // can return null on deployments with an older cached schema even while
+  // both rows exist, which previously made valid share tokens look deleted.
+  const { data: job, error: jobError } = await supabaseAdmin.from('jobs')
+    .select('id,output_name,output_mime,storage_path,user_id,output_bytes,created_at').eq('id', data.job_id).maybeSingle()
+  if (jobError) throw jobError
+  if (!job?.storage_path) return null
   const { data: owner, error: ownerError } = await supabaseAdmin.from('profiles')
-    .select('username,display_name,avatar_url,bio').eq('id', data.job.user_id).maybeSingle()
+    .select('username,display_name,avatar_url,bio').eq('id', job.user_id).maybeSingle()
   if (ownerError) throw ownerError
-  return { ...data, owner: owner || {} }
+  return { ...data, job, owner: owner || {} }
 }
 
 shareRouter.get('/:token/details', async (req, res, next) => {

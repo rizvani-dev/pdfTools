@@ -18,20 +18,23 @@ jobsRouter.use(requireAuth)
 
 jobsRouter.get('/', async (req, res, next) => {
   try {
-    const [{ data, error }, { data: storageUsedBytes, error: storageError }] = await Promise.all([
+    const [{ data, error }, { data: allSizes, error: sizeError }] = await Promise.all([
       supabaseAdmin.from('jobs').select('id,tool,output_name,output_mime,output_bytes,created_at')
         .eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(50),
-      supabaseAdmin.rpc('get_saved_storage_usage', { request_user_id: req.user.id }),
+      supabaseAdmin.from('jobs').select('output_bytes').eq('user_id', req.user.id),
     ])
     if (error) throw error
-    if (storageError) throw storageError
-    return res.json({ jobs: data || [], storage_used_bytes: Number(storageUsedBytes || 0), storage_limit_bytes: 100 * 1024 * 1024 })
+    if (sizeError) throw sizeError
+    // Jobs is the source of truth. Avoid turning a healthy file listing into a
+    // 500 when an optional quota RPC is missing from an older production DB.
+    return res.json({ jobs: data || [], storage_used_bytes: (allSizes || []).reduce((sum, job) => sum + Number(job.output_bytes || 0), 0), storage_limit_bytes: 100 * 1024 * 1024 })
   } catch (error) { return next(error) }
 })
 
 jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
   let storagePath
   let reservationId
+  let jobInsertAttempted = false
   try {
     const metadata = z.object({
       tool: z.string().refine(value => allowedTools.has(value)),
@@ -42,6 +45,7 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
         try { return JSON.parse(value) } catch { return null }
       }, z.array(z.string().max(255)).max(20)),
       input_bytes: z.coerce.number().int().min(0).max(100 * 1024 * 1024),
+      idempotency_key: z.uuid().optional(),
     }).safeParse(req.body)
     if (!metadata.success) return res.status(400).json({ error: 'Saved file details are invalid.' })
     const validSignature = req.file && (metadata.data.output_mime === 'application/pdf'
@@ -51,6 +55,14 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
       return res.status(400).json({ error: 'Choose a valid finished file to save.' })
     }
     if (req.file.size > MAX_SAVED_FILE_BYTES) return res.status(413).json({ error: 'This output exceeds the 50 MB per-file limit. Download it to your device instead.' })
+
+    if (metadata.data.idempotency_key) {
+      const { data: existing, error: existingError } = await supabaseAdmin.from('jobs')
+        .select('id,tool,output_name,output_mime,output_bytes,created_at').eq('user_id', req.user.id)
+        .eq('idempotency_key', metadata.data.idempotency_key).maybeSingle()
+      if (existingError) throw existingError
+      if (existing) return res.json({ job: existing })
+    }
 
     const { data: reservation, error: reservationError } = await supabaseAdmin.rpc('reserve_saved_storage', {
       request_user_id: req.user.id,
@@ -92,15 +104,41 @@ jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
       output_mime: metadata.data.output_mime,
       output_bytes: req.file.size,
       storage_path: storagePath,
+      ...(metadata.data.idempotency_key ? { idempotency_key: metadata.data.idempotency_key } : {}),
     }
+    jobInsertAttempted = true
     const { data, error } = await supabaseAdmin.from('jobs').insert(row)
       .select('id,tool,output_name,output_mime,output_bytes,created_at').single()
-    if (error) throw error
+    if (error) {
+      // A previous request may have committed its metadata while its response
+      // was interrupted. Reconcile before deleting the uploaded object.
+      let lookup = supabaseAdmin.from('jobs').select('id,tool,output_name,output_mime,output_bytes,created_at,storage_path').eq('user_id', req.user.id).eq('storage_path', storagePath)
+      let { data: existing, error: lookupError } = await lookup.maybeSingle()
+      if (!existing && !lookupError && metadata.data.idempotency_key) {
+        const byKey = await supabaseAdmin.from('jobs').select('id,tool,output_name,output_mime,output_bytes,created_at,storage_path').eq('user_id', req.user.id).eq('idempotency_key', metadata.data.idempotency_key).maybeSingle()
+        existing = byKey.data
+        lookupError = byKey.error
+      }
+      if (existing) {
+        if (existing.storage_path !== storagePath) await supabaseAdmin.storage.from('pdf-files').remove([storagePath]).catch(() => {})
+        await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
+        reservationId = null
+        return res.status(200).json({ job: existing })
+      }
+      throw error
+    }
     await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
     reservationId = null
     return res.status(201).json({ job: data })
   } catch (error) {
-    if (storagePath) await supabaseAdmin.storage.from('pdf-files').remove([storagePath]).catch(() => {})
+    if (storagePath) {
+      let referenced = false
+      if (jobInsertAttempted) {
+        const { data: saved, error: lookupError } = await supabaseAdmin.from('jobs').select('id').eq('storage_path', storagePath).maybeSingle()
+        referenced = Boolean(saved || lookupError)
+      }
+      if (!referenced) await supabaseAdmin.storage.from('pdf-files').remove([storagePath]).catch(() => {})
+    }
     if (reservationId) await supabaseAdmin.rpc('release_saved_storage', { reservation_uuid: reservationId }).catch(() => {})
     return next(error)
   }
@@ -148,12 +186,14 @@ jobsRouter.delete('/:id', async (req, res, next) => {
       .eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle()
     if (findError) throw findError
     if (!job) return res.status(404).json({ error: 'Saved file not found.' })
-    if (job.storage_path) {
-      const { error } = await supabaseAdmin.storage.from('pdf-files').remove([job.storage_path])
-      if (error) throw error
-    }
     const { error } = await supabaseAdmin.from('jobs').delete().eq('id', job.id).eq('user_id', req.user.id)
     if (error) throw error
+    // Remove the share row (via FK cascade) before the object, so a live share
+    // can never point at a file that this delete has already removed.
+    if (job.storage_path) {
+      const { error: storageError } = await supabaseAdmin.storage.from('pdf-files').remove([job.storage_path])
+      if (storageError) console.error('[jobs] saved file object cleanup failed', storageError)
+    }
     return res.status(204).end()
   } catch (error) { return next(error) }
 })
