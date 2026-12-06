@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Analytics } from '@vercel/analytics/react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download, Share2, Eye, UserRound, CalendarDays, Instagram, Facebook, Linkedin, Youtube, Globe, Twitter, Settings } from 'lucide-react'
+import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download, Share2, Eye, UserRound, CalendarDays, Instagram, Facebook, Linkedin, Youtube, Globe, Twitter, Settings, Bell, Volume2, VolumeX } from 'lucide-react'
 import { MAX_FILE_BYTES, MAX_FILES } from './lib/limits.js'
-import { api, getAuthSession, processPdfOnServer, setAuthSession } from './lib/api.js'
+import { api, connectRealtime, getAuthSession, processPdfOnServer, setAuthSession } from './lib/api.js'
 import { ProfileAvatar } from './components/ProfileAvatar.jsx'
+import PeoplePage from './components/PeoplePage.jsx'
+import NotificationsPage from './components/NotificationsPage.jsx'
 import AiPdfPage from './AiPdfPage.jsx'
 import DOMPurify from 'dompurify'
 import toast, { Toaster } from 'react-hot-toast'
@@ -87,14 +89,56 @@ function App() {
   })
   const [mobileMenu, setMobileMenu] = useState(false)
   const [installPrompt, setInstallPrompt] = useState(null)
+  const [socket, setSocket] = useState(null)
+  const [notifications, setNotifications] = useState([])
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const soundContextRef = useRef(null)
+  const [soundOn, setSoundOn] = useState(() => { try { return localStorage.getItem('toolify.notice-sound') !== 'off' } catch { return true } })
   useEffect(() => {
     let active = true
     const stored = getAuthSession()
-    if (stored?.access_token) api.auth.me().then(user => { if (active) setSession({ user }) }).catch(() => setAuthSession(null))
+    if (stored?.access_token) {
+      const loadUser = async () => {
+        try {
+          const expiresAt = Number(stored.expires_at || 0) * 1000
+          if (stored.refresh_token && expiresAt && expiresAt < Date.now() + 30_000) setAuthSession(await api.auth.refresh(stored.refresh_token))
+          const user = await api.auth.me()
+          if (active) setSession({ user })
+        } catch { setAuthSession(null) }
+      }
+      loadUser()
+    }
     const sync = () => { if (!getAuthSession()) setSession(null) }
     window.addEventListener('toolify:auth-change', sync)
     return () => { active = false; window.removeEventListener('toolify:auth-change', sync) }
   }, [])
+  useEffect(() => {
+    if (!session?.user?.id) { setSocket(null); setNotifications([]); return }
+    let active = true
+    api.social.notifications().then(items => { if (active) setNotifications(items) }).catch(() => {})
+    const connection = connectRealtime()
+    if (!connection) return
+    setSocket(connection)
+    const onNotification = item => {
+      setNotifications(current => [item, ...current.filter(existing => existing.id !== item.id)].slice(0, 40))
+      if (soundOn) {
+        try {
+          const context = soundContextRef.current || new AudioContext()
+          soundContextRef.current = context
+          if (context.state === 'suspended') context.resume().catch(() => {})
+          const oscillator = context.createOscillator(), gain = context.createGain()
+          oscillator.type = 'sine'; oscillator.frequency.value = 740
+          gain.gain.setValueAtTime(0.0001, context.currentTime); gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + .015); gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + .22)
+          oscillator.connect(gain); gain.connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + .23)
+        } catch { /* The browser may require a user gesture before audio playback. */ }
+      }
+      toast(item.title || 'New notification')
+    }
+    const syncNotifications = () => api.social.notifications().then(items => { if (active) setNotifications(items) }).catch(() => {})
+    connection.on('notification:new', onNotification)
+    connection.on('connect', syncNotifications)
+    return () => { active = false; connection.off('notification:new', onNotification); connection.off('connect', syncNotifications); connection.disconnect(); setSocket(null) }
+  }, [session?.user?.id, soundOn])
   useEffect(() => {
     const offerInstall = event => { event.preventDefault(); setInstallPrompt(event) }
     const installed = () => setInstallPrompt(null)
@@ -115,13 +159,13 @@ function App() {
       <nav className={`main-nav ${mobileMenu ? 'open' : ''}`} aria-label="Main navigation">
         <NavLink to="/" end onClick={()=>setMobileMenu(false)}><House size={16}/><span>Home</span></NavLink><NavLink to="/all-tools" onClick={()=>setMobileMenu(false)}><LayoutGrid size={16}/><span>Tools</span></NavLink><NavLink to="/ai-pdf" onClick={()=>setMobileMenu(false)}><BrainCircuit size={16}/><span>AI PDF</span></NavLink><NavLink to="/people" onClick={()=>setMobileMenu(false)}><Users size={16}/><span>People</span></NavLink>
       </nav>
-      <div className="header-actions">{installPrompt&&<button className="button button-small button-outline pwa-install" onClick={installApp}><Download size={14}/> Install</button>}{session ? <><Link className="account-link" to="/dashboard">My files</Link><Link className="account-link" to="/profile"><ProfileAvatar user={session.user} size={34}/></Link></> : <Link className="button button-small button-outline" to="/login">Sign in</Link>}<button className="menu-toggle" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={()=>setMobileMenu(!mobileMenu)}>{mobileMenu?<X/>:<Menu/>}</button></div>
+      <div className="header-actions">{installPrompt&&<button className="button button-small button-outline pwa-install" onClick={installApp}><Download size={14}/> Install</button>}{session&&<div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" onClick={()=>setNotificationOpen(value=>!value)}><Bell size={18}/>{notifications.some(item=>!item.read_at)&&<i/>}</button>{notificationOpen&&<div className="notification-popover"><div className="notification-popover-head"><b>Notifications</b><button onClick={()=>{api.social.markRead({all:true});setNotifications(items=>items.map(item=>({...item,read_at:item.read_at||new Date().toISOString()})))}} disabled={!notifications.some(item=>!item.read_at)}>Mark all read</button><button aria-label={soundOn?'Mute notifications':'Enable notification sound'} title={soundOn?'Mute sound':'Enable sound'} onClick={()=>{const next=!soundOn;if(next&&window.AudioContext){soundContextRef.current=new AudioContext();soundContextRef.current.resume().catch(()=>{})}setSoundOn(next);try{localStorage.setItem('toolify.notice-sound',next?'on':'off')}catch{}}}>{soundOn?<Volume2 size={15}/>:<VolumeX size={15}/>}</button></div>{notifications.length?notifications.slice(0,12).map(item=><Link to={item.href||'/people'} key={item.id} className={'notification-item'+(!item.read_at?' unread':'')} onClick={()=>{setNotificationOpen(false);if(!item.read_at){api.social.markRead({id:item.id});setNotifications(current=>current.map(value=>value.id===item.id?{...value,read_at:new Date().toISOString()}:value))}}}><b>{item.title}</b><span>{item.body}</span><small>{new Date(item.created_at).toLocaleString()}</small></Link>):<p className="notification-empty">You’re all caught up.</p>}<Link to="/notifications" className="notification-view-all" onClick={()=>setNotificationOpen(false)}>View all notifications</Link></div>}</div>}{session ? <><Link className="account-link" to="/dashboard">My files</Link><Link className="account-link" to="/profile"><ProfileAvatar user={session.user} size={34}/></Link></> : <Link className="button button-small button-outline" to="/login">Sign in</Link>}<button className="menu-toggle" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={()=>setMobileMenu(!mobileMenu)}>{mobileMenu?<X/>:<Menu/>}</button></div>
     </div></header>
     <main id="main-content"><Routes>
       <Route path="/" element={<Home/>}/><Route path="/all-tools" element={<ToolDirectory/>}/><Route path="/ai-pdf" element={<AiPdfPage session={session}/>}/><Route path="/tool/:slug" element={<ToolPage session={session}/>}/>
       {supported.map(tool=><Route key={tool.slug} path={`/${tool.slug}`} element={<ToolPage session={session}/>}/>)}
       <Route path="/login" element={session?.user ? <Navigate to={location.state?.from||'/dashboard'} replace/> : <AuthPage mode="login" onAuthenticated={setSession}/>}/><Route path="/register" element={session?.user ? <Navigate to={location.state?.from||'/dashboard'} replace/> : <AuthPage mode="register" onAuthenticated={setSession}/>}/><Route path="/auth/callback" element={<AuthCallback onAuthenticated={setSession}/>}/><Route path="/forgot-password" element={<ForgotPasswordPage/>}/><Route path="/reset-password" element={<ResetPasswordPage/>}/><Route path="/dashboard" element={<Dashboard session={session}/>}/>
-      <Route path="/share/:token" element={<SharePage/>}/><Route path="/blog" element={<BlogPage session={session}/>}/><Route path="/blog/:slug" element={<BlogPage session={session}/>}/><Route path="/profile" element={<ProfileSettings session={session} onSignOut={signOut} onProfileChange={setSession}/>}/><Route path="/u/:username" element={<PublicProfilePage session={session}/>}/><Route path="/people" element={<PeopleSearchPage/>}/><Route path="/admin" element={<AdminDashboard session={session}/>}/>
+      <Route path="/share/:token" element={<SharePage/>}/><Route path="/blog" element={<BlogPage session={session}/>}/><Route path="/blog/:slug" element={<BlogPage session={session}/>}/><Route path="/profile" element={<ProfileSettings session={session} onSignOut={signOut} onProfileChange={setSession}/>}/><Route path="/u/:username" element={<PublicProfilePage session={session}/>}/><Route path="/people" element={<PeoplePage session={session} socket={socket}/>}/><Route path="/notifications" element={<NotificationsPage session={session}/>}/><Route path="/admin" element={<AdminDashboard session={session}/>}/>
       <Route path="/about" element={<InfoPage title="PDF work, made simpler" text="Toolify brings practical PDF tasks into one calm, straightforward workspace. Files are securely sent to the Toolify server for processing, then returned to your device."/>}/>
       <Route path="/privacy-policy" element={<InfoPage title="Privacy, in plain language" text={`${privacyNote} Processing uploads are held temporarily in server memory and discarded after the response. Saved outputs and account data are managed by the Toolify API in its configured Supabase project.`}/>}/>
       <Route path="/security" element={<InfoPage title="Security and file handling" text="The Toolify API validates file type and size, limits concurrent PDF jobs, and keeps account storage private. Authentication, profile, blog, and file-storage operations are handled by the Express server. Server credentials are never included in the frontend build."/>}/>
@@ -137,7 +181,8 @@ function MobileNavigation({session}) {
   const items = [
     { to: '/', label: 'Home', icon: House, end: true },
     { to: '/all-tools', label: 'Tools', icon: LayoutGrid },
-    { to: session ? '/dashboard' : '/login', label: 'My files', icon: FolderClock },
+    { to: '/people', label: 'People', icon: Users },
+    { to: session ? '/dashboard' : '/login', label: 'Files', icon: FolderClock },
     { to: session ? '/profile' : '/login', label: 'Profile', icon: UserRound },
   ]
   return <nav className="mobile-nav" aria-label="Quick navigation">
@@ -151,9 +196,12 @@ function SharePage(){
   const {token}=useParams()
   const [file,setFile]=useState(null)
   const [error,setError]=useState('')
+  const [downloadError,setDownloadError]=useState('')
+  const [downloading,setDownloading]=useState(false)
   usePageMeta({title:file?`${file.title} · Shared on Toolify`:'Shared file · Toolify',description:file?.owner?.bio||'A file has been shared with you on Toolify.',path:`/share/${token}`,indexable:false})
   useEffect(()=>{let active=true;setFile(null);setError('');api.share.details(token).then(value=>{if(active)setFile(value)}).catch(()=>{if(active)setError('This shared file is unavailable or has been deleted.')});return()=>{active=false}},[token])
-  return <div className="page-wrap share-page"><PageMeta title="Shared file · Toolify" description="A file has been shared with you on Toolify." path={`/share/${token}`} indexable={false}/><div className="share-card">{error?<><span className="tool-icon orange"><FileText/></span><div className="section-kicker">SHARED FILE</div><h1>File unavailable</h1><p>{error}</p><Link className="button button-outline" to="/">Back to Toolify</Link></>:!file?<BrandedLoader label="Loading shared file"/>:<><div className="share-card-top"><span className="tool-icon blue"><FileText size={24}/></span><span className="share-badge"><LockKeyhole size={13}/> Secure share</span></div><div className="section-kicker">A FILE SHARED WITH YOU</div><h1>{file.title}</h1><p className="share-intro">Download this file shared by a Toolify member.</p><div className="share-owner"><ProfileAvatar user={file.owner} size={48}/><span><b>{file.owner.display_name}</b><small>{file.owner.username?`@${file.owner.username}`:'Toolify member'}</small></span></div>{file.owner.bio&&<p className="share-bio">{file.owner.bio}</p>}<div className="share-file-meta"><span>{file.title.split('.').pop().toUpperCase()} file</span><span>{formatBytes(Number(file.size||0))}</span>{file.created_at&&<span>Shared {new Date(file.created_at).toLocaleDateString()}</span>}</div><a className="button button-primary share-download" href={api.share.downloadUrl(token)}><ArrowDown size={17}/> Download file</a><p className="share-footnote"><ShieldCheck size={14}/> Shared privately through Toolify</p></>}</div></div>
+  async function download(){setDownloadError('');setDownloading(true);try{await api.share.download(token)}catch(err){setDownloadError(err.message||'The shared file could not be downloaded.')}finally{setDownloading(false)}}
+  return <div className="page-wrap share-page"><PageMeta title="Shared file · Toolify" description="A file has been shared with you on Toolify." path={`/share/${token}`} indexable={false}/><div className="share-card">{error?<><span className="tool-icon orange"><FileText/></span><div className="section-kicker">SHARED FILE</div><h1>File unavailable</h1><p>{error}</p><Link className="button button-outline" to="/">Back to Toolify</Link></>:!file?<BrandedLoader label="Loading shared file"/>:<><div className="share-card-top"><span className="tool-icon blue"><FileText size={24}/></span><span className="share-badge"><LockKeyhole size={13}/> Secure share</span></div><div className="section-kicker">A FILE SHARED WITH YOU</div><h1>{file.title}</h1><p className="share-intro">Download this file shared by a Toolify member.</p><div className="share-owner"><ProfileAvatar user={file.owner} size={48}/><span><b>{file.owner.display_name}</b><small>{file.owner.username?`@${file.owner.username}`:'Toolify member'}</small></span></div>{file.owner.bio&&<p className="share-bio">{file.owner.bio}</p>}<div className="share-file-meta"><span>{file.title.split('.').pop().toUpperCase()} file</span><span>{formatBytes(Number(file.size||0))}</span>{file.created_at&&<span>Shared {new Date(file.created_at).toLocaleDateString()}</span>}</div><button type="button" className="button button-primary share-download" onClick={download} disabled={downloading}><ArrowDown size={17}/>{downloading?'Preparing download…':'Download file'}</button>{downloadError&&<div className="alert alert-error" role="alert">{downloadError}</div>}<p className="share-footnote"><ShieldCheck size={14}/> Shared privately through Toolify</p></>}</div></div>
 }
 
 function BrandedLoader({label='Loading your workspace', compact=false}) {
@@ -235,6 +283,7 @@ function ToolPage({session}) {
 }
 
 function ToolWorkspace({tool,session}) {
+  const saveIdempotencyKey=useRef('')
   const [files,setFiles]=useState([]); const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [result,setResult]=useState(null); const [ranges,setRanges]=useState('1'); const [watermark,setWatermark]=useState(''); const [pdfPassword,setPdfPassword]=useState(''); const [targetKb,setTargetKb]=useState(500); const [pageCount,setPageCount]=useState(null); const [inspecting,setInspecting]=useState(false); const [saved,setSaved]=useState(false); const [angle,setAngle]=useState(90); const [uploadProgress,setUploadProgress]=useState(null); const [processingProgress,setProcessingProgress]=useState(0); const [saveProgress,setSaveProgress]=useState(null); const [processingSeconds,setProcessingSeconds]=useState(0)
   useEffect(()=>{
     if(!busy||uploadProgress!==100)return
@@ -275,13 +324,13 @@ function ToolWorkspace({tool,session}) {
         setUploadProgress(percent)
         if(percent===100)setProcessingProgress(current=>Math.max(current,48))
       })
-      const url=URL.createObjectURL(output.blob);setProcessingProgress(100);setResult({...output,url,size:output.blob.size})
+      const url=URL.createObjectURL(output.blob);saveIdempotencyKey.current=window.crypto?.randomUUID?.()||`${Date.now()}-${Math.random()}`;setProcessingProgress(100);setResult({...output,url,size:output.blob.size})
     } catch(e){setError(e.message||'Something went wrong while processing this file.')} finally{setBusy(false);setUploadProgress(null)}
   }
   async function saveResult() {
     if(!session||!result)return
     setBusy(true);setError('');setSaveProgress(0)
-    try {await api.jobs.save(result.blob,{tool:tool.slug,input_names:files.map(f=>f.name),input_bytes:files.reduce((sum,f)=>sum+f.size,0),output_name:result.filename,output_mime:result.contentType},setSaveProgress);setSaved(true)}catch(e){setError(e.response?.data?.error||e.message||'Could not save to your account.');toast.error(e.response?.data?.error||'Could not save this file.')}finally{setBusy(false);setSaveProgress(null)}
+    try {await api.jobs.save(result.blob,{tool:tool.slug,input_names:files.map(f=>f.name),input_bytes:files.reduce((sum,f)=>sum+f.size,0),output_name:result.filename,output_mime:result.contentType,idempotency_key:saveIdempotencyKey.current},setSaveProgress);setSaved(true)}catch(e){setError(e.response?.data?.error||e.message||'Could not save to your account.');toast.error(e.response?.data?.error||'Could not save this file.')}finally{setBusy(false);setSaveProgress(null)}
   }
   function remove(index){setFiles(files.filter((_,i)=>i!==index));setResult(null)}
   function toggleDeletePage(page){const next=new Set(selectedDeletePages);if(next.has(page))next.delete(page);else next.add(page);setRanges([...next].sort((a,b)=>a-b).join(', '))}
@@ -508,10 +557,12 @@ function PublicProfilePage({session}){
     catch(requestError){setProfile(current=>({...current,liked:!liked,likes:Math.max(0,(current.likes||0)+(liked?-1:1))}));toast.error(requestError.response?.data?.error||'Could not update this like.')}
     finally{setLikeBusy(false)}
   }
+  async function messageProfile(){if(!session){navigate('/login',{state:{from:'/u/'+username}});return}try{await api.social.direct(username);navigate('/people')}catch(error){toast.error(error.response?.data?.error||'Could not start a message request.')}}
+  async function requestProfileFile(){if(!session){navigate('/login',{state:{from:'/u/'+username}});return}const message=window.prompt(`What file would you like to request from @${username}?`,'');if(message===null)return;try{await api.social.requestFile(username,message);toast.success('File request sent.')}catch(error){toast.error(error.response?.data?.error||'Could not send the file request.')}}
   const socialItems=profile?[
     ['website',Globe,'Website'],['instagram',Instagram,'Instagram'],['facebook',Facebook,'Facebook'],['x',Twitter,'X'],['linkedin',Linkedin,'LinkedIn'],['github',Github,'GitHub'],['youtube',Youtube,'YouTube'],
   ].filter(([key])=>profile.social_links?.[key]):[]
-  return <div className="page-wrap public-profile-page"><PageMeta title={profile?profile.display_name+' (@'+profile.username+') - Toolify':'Toolify profile'} description={profile?.bio||'Public Toolify profile.'} path={'/u/'+username}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span><Link to="/people">People</Link><span>/</span>@{username}</div>{error?<div className="info-card"><h1>Profile not found</h1><Link to="/people" className="button button-primary">Find people</Link></div>:!profile?<BrandedLoader label="Loading profile"/>:<section className="public-profile-card"><div className="profile-cover"/><div className="profile-main"><div className="profile-head"><ProfileAvatar user={profile} size={112}/><div className="profile-head-copy"><div className="section-kicker">TOOLIFY MEMBER</div><h1>{profile.display_name||profile.username}</h1><p className="public-username">@{profile.username}</p></div><div className="profile-buttons">{profile.is_own_profile?<><Link className="button button-outline" to="/profile"><Pencil size={16}/> Edit profile</Link><Link className="button button-outline" to="/profile" aria-label="Profile settings" title="Profile settings"><Settings size={16}/></Link></>:<button className={'button profile-like-button'+(profile.liked?' liked':'')} onClick={toggleProfileLike} disabled={likeBusy}><Heart size={17} fill={profile.liked?'currentColor':'none'}/>{profile.liked?'Liked':'Like'} <span>{formatCount(profile.likes||0)}</span></button>}<button className="button button-outline" onClick={()=>copyToClipboard(window.location.origin+'/u/'+profile.username,'Profile link copied')}><Share2 size={16}/><span>Share</span></button></div></div><div className="profile-stats"><span><Heart size={16}/><b>{formatCount(profile.likes||0)}</b> likes</span><span><CalendarDays size={16}/> Joined {new Date(profile.created_at).toLocaleDateString(undefined,{year:'numeric',month:'long'})}</span></div>{profile.bio&&<div className="profile-bio-block"><h2>About</h2><p className="public-bio">{profile.bio}</p></div>}{socialItems.length>0&&<div className="profile-socials"><h2>Find me online</h2><div>{socialItems.map(([key,Icon,label])=><a key={key} href={profile.social_links[key]} target="_blank" rel="noopener noreferrer" aria-label={label} title={label}><Icon size={19}/><span>{label}</span></a>)}</div></div>}</div></section>}</div>
+  return <div className="page-wrap public-profile-page"><PageMeta title={profile?profile.display_name+' (@'+profile.username+') - Toolify':'Toolify profile'} description={profile?.bio||'Public Toolify profile.'} path={'/u/'+username}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span><Link to="/people">People</Link><span>/</span>@{username}</div>{error?<div className="info-card"><h1>Profile not found</h1><Link to="/people" className="button button-primary">Find people</Link></div>:!profile?<BrandedLoader label="Loading profile"/>:<section className="public-profile-card"><div className="profile-cover"/><div className="profile-main"><div className="profile-head"><ProfileAvatar user={profile} size={112}/><div className="profile-head-copy"><div className="section-kicker">TOOLIFY MEMBER</div><h1>{profile.display_name||profile.username}</h1><p className="public-username">@{profile.username}</p></div><div className="profile-buttons">{profile.is_own_profile?<><Link className="button button-outline" to="/profile"><Pencil size={16}/> Edit profile</Link><Link className="button button-outline" to="/profile" aria-label="Profile settings" title="Profile settings"><Settings size={16}/></Link></>:<><button className={'button profile-like-button'+(profile.liked?' liked':'')} onClick={toggleProfileLike} disabled={likeBusy}><Heart size={17} fill={profile.liked?'currentColor':'none'}/>{profile.liked?'Liked':'Like'} <span>{formatCount(profile.likes||0)}</span></button><button className="button button-outline" onClick={messageProfile}><MessageCircle size={15}/> Message</button><button className="button button-outline" onClick={requestProfileFile}>Request file</button></>}<button className="button button-outline" onClick={()=>copyToClipboard(window.location.origin+'/u/'+profile.username,'Profile link copied')}><Share2 size={16}/><span>Share</span></button></div></div><div className="profile-stats"><span><Heart size={16}/><b>{formatCount(profile.likes||0)}</b> likes</span><span><CalendarDays size={16}/> Joined {new Date(profile.created_at).toLocaleDateString(undefined,{year:'numeric',month:'long'})}</span></div>{profile.bio&&<div className="profile-bio-block"><h2>About</h2><p className="public-bio">{profile.bio}</p></div>}{socialItems.length>0&&<div className="profile-socials"><h2>Find me online</h2><div>{socialItems.map(([key,Icon,label])=><a key={key} href={profile.social_links[key]} target="_blank" rel="noopener noreferrer" aria-label={label} title={label}><Icon size={19}/><span>{label}</span></a>)}</div></div>}</div></section>}</div>
 }
 
 function ProfileSettings({session,onSignOut,onProfileChange}){

@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { io } from 'socket.io-client'
 
 const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
 if (import.meta.env.PROD && (!configuredApiUrl || !/^https:\/\//i.test(configuredApiUrl))) {
@@ -36,6 +37,13 @@ export function setAuthSession(session) {
     try { sessionStorage.removeItem(SESSION_KEY) } catch { /* Storage may be disabled. */ }
   }
   window.dispatchEvent(new Event('toolify:auth-change'))
+}
+
+export function connectRealtime() {
+  const session = getAuthSession()
+  if (!session?.access_token) return null
+  const socketOrigin = configuredBaseURL.replace(/\/api\/?$/, '') || window.location.origin
+  return io(socketOrigin, { path: '/socket.io', auth: { token: session.access_token }, transports: ['websocket', 'polling'], reconnection: true })
 }
 
 async function cachedPublicGet(key, request) {
@@ -137,6 +145,7 @@ export const api = {
   },
   auth: {
     me: async () => (await client.get('/auth/me')).data.user,
+    refresh: async refresh_token => (await client.post('/auth/refresh', { refresh_token })).data.session,
     login: async credentials => (await client.post('/auth/login', credentials)).data,
     register: async credentials => (await client.post('/auth/register', credentials)).data,
     completeAuthSession: async tokens => (await client.post('/auth/session', tokens)).data,
@@ -157,6 +166,33 @@ export const api = {
     search: async query => (await client.get('/profile/search', { params: { q: query } })).data.profiles,
     like: async (username, liked) => (await client.put(`/profile/public/${encodeURIComponent(username)}/like`, { liked })).data,
   },
+  social: {
+    notifications: async () => (await client.get('/social/notifications')).data.notifications,
+    markRead: async payload => (await client.patch('/social/notifications/read', payload)).data,
+    conversations: async () => (await client.get('/social/conversations')).data.conversations,
+    direct: async username => (await client.post(`/social/direct/${encodeURIComponent(username)}`)).data.conversation_id,
+    createGroup: async (name, usernames) => (await client.post('/social/groups', { name, usernames })).data.conversation_id,
+    approve: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/approve`)).data,
+    reject: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/reject`)).data,
+    reject: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/reject`)).data,
+    messages: async id => (await client.get(`/social/conversations/${encodeURIComponent(id)}/messages`)).data.messages,
+    send: async (id, body) => (await client.post(`/social/conversations/${encodeURIComponent(id)}/messages`, { body })).data.message,
+    fileRequests: async () => (await client.get('/social/file-requests')).data.requests,
+    requestFile: async (username, message) => (await client.post(`/social/file-requests/${encodeURIComponent(username)}`, { message })).data.request,
+    respondFileRequest: async (id, status, job_id) => (await client.patch(`/social/file-requests/${encodeURIComponent(id)}`, { status, job_id })).data,
+    downloadSharedFile: async id => {
+      try {
+        const response = await client.get(`/social/file-requests/${encodeURIComponent(id)}/download`, { responseType: 'blob' })
+        downloadBlob(response.data, responseFilename(response.headers, 'shared-file'))
+      } catch (error) {
+        if (error.response?.data instanceof Blob) {
+          try { const payload = JSON.parse(await error.response.data.text()); throw new Error(payload.error || 'This shared file is unavailable.') }
+          catch (parseError) { if (parseError instanceof SyntaxError) throw new Error('This shared file is unavailable.'); throw parseError }
+        }
+        throw new Error(errorMessage(error, 'This shared file is unavailable.'))
+      }
+    },
+  },
   jobs: {
     list: async () => (await client.get('/jobs')).data,
     save: async (blob, metadata, onUploadProgress) => {
@@ -167,6 +203,7 @@ export const api = {
       body.append('output_mime', metadata.output_mime)
       body.append('input_names', JSON.stringify(metadata.input_names))
       body.append('input_bytes', String(metadata.input_bytes))
+      if (metadata.idempotency_key) body.append('idempotency_key', metadata.idempotency_key)
       // Saving sends the finished file to the API and then to private storage.
       // Large files on slower connections need longer than the general API timeout.
       return (await client.post('/jobs', body, {
@@ -197,6 +234,18 @@ export const api = {
   share: {
     details: async token => (await client.get(`/share/${encodeURIComponent(token)}/details`)).data.file,
     downloadUrl: token => `${baseURL}/share/${encodeURIComponent(token)}/download`,
+    download: async token => {
+      try {
+        const response = await client.get(`/share/${encodeURIComponent(token)}/download`, { responseType: 'blob' })
+        downloadBlob(response.data, responseFilename(response.headers, 'shared-file'))
+      } catch (error) {
+        if (error.response?.data instanceof Blob) {
+          try { const payload = JSON.parse(await error.response.data.text()); throw new Error(payload.error || 'This shared file is unavailable.') }
+          catch (parseError) { if (parseError instanceof SyntaxError) throw new Error('This shared file is unavailable.'); throw parseError }
+        }
+        throw new Error(errorMessage(error, 'This shared file is unavailable.'))
+      }
+    },
   },
   blog: {
     list: async () => {
