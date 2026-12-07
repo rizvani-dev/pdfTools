@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { normalizePublicMediaUrl, supabaseAdmin } from '../lib/supabase.js'
 import { toolifyFilename } from '../lib/filenames.js'
+import { emitUser } from '../services/realtime.js'
+import { downloadSavedFile } from '../services/saved-files.js'
 
 export const shareRouter = Router()
 
@@ -16,9 +18,9 @@ async function getActiveShare(token) {
   // can return null on deployments with an older cached schema even while
   // both rows exist, which previously made valid share tokens look deleted.
   const { data: job, error: jobError } = await supabaseAdmin.from('jobs')
-    .select('id,output_name,output_mime,storage_path,user_id,output_bytes,created_at').eq('id', data.job_id).maybeSingle()
+    .select('id,output_name,output_mime,storage_path,storage_provider,google_drive_file_id,user_id,output_bytes,created_at').eq('id', data.job_id).maybeSingle()
   if (jobError) throw jobError
-  if (!job?.storage_path) return null
+  if (!job || (job.storage_provider === 'google_drive' ? !job.google_drive_file_id : !job.storage_path)) return null
   const { data: owner, error: ownerError } = await supabaseAdmin.from('profiles')
     .select('username,display_name,avatar_url,bio').eq('id', job.user_id).maybeSingle()
   if (ownerError) throw ownerError
@@ -29,9 +31,12 @@ shareRouter.get('/:token/details', async (req, res, next) => {
   try {
     const share = await getActiveShare(req.params.token)
     if (!share) return res.status(404).json({ error: 'This shared file is unavailable or has been deleted.' })
+    const { data: views, error: viewError } = await supabaseAdmin.rpc('record_file_share_click', { share_token: req.params.token })
+    if (viewError) throw viewError
+    emitUser(share.user_id, 'share:click', { token: share.token, click_count: Number(views || 0) })
     res.set('Cache-Control', 'private, no-store')
     return res.json({ file: { title: share.job.output_name, size: share.job.output_bytes, created_at: share.job.created_at,
-      owner: { username: share.owner.username || '', display_name: share.owner.display_name || share.owner.username || 'Toolify member', avatar_url: normalizePublicMediaUrl(share.owner.avatar_url) || '', bio: share.owner.bio || '' } } })
+      views: Number(views || 0), owner: { username: share.owner.username || '', display_name: share.owner.display_name || share.owner.username || 'Toolify member', avatar_url: normalizePublicMediaUrl(share.owner.avatar_url) || '', bio: share.owner.bio || '' } } })
   } catch (error) { return next(error) }
 })
 
@@ -55,14 +60,7 @@ shareRouter.get('/:token/download', async (req, res, next) => {
   try {
     const share = await getActiveShare(req.params.token)
     if (!share) return res.status(404).json({ error: 'This shared file is unavailable or has been deleted.' })
-    const { data, error } = await supabaseAdmin.storage.from('pdf-files').download(share.job.storage_path)
-    if (error) {
-      if (/not found|object not found|404/i.test(`${error.message} ${error.statusCode || ''}`)) {
-        return res.status(404).json({ error: 'This file is no longer available.' })
-      }
-      throw error
-    }
-    const bytes = Buffer.from(await data.arrayBuffer())
+    const bytes = await downloadSavedFile(share.job.user_id, share.job)
     const outputName = toolifyFilename(share.job.output_name)
     res.set({ 'Content-Type': share.job.output_mime || 'application/pdf', 'Content-Length': String(bytes.length), 'Content-Disposition': `attachment; filename="${outputName}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' })
     return res.send(bytes)

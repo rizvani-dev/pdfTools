@@ -20,6 +20,13 @@ const adminOptions = {
 export const supabaseAuth = url && anonKey ? createClient(url, anonKey, serverAuthOptions) : null
 export const supabaseAdmin = url && serviceKey ? createClient(url, serviceKey, adminOptions) : null
 
+// Recovery and password-change flows need request-local auth state. Keeping
+// those short-lived sessions off the shared server client prevents concurrent
+// users from sharing a mutable Supabase auth session.
+export function createSupabaseAuthClient() {
+  return url && anonKey ? createClient(url, anonKey, serverAuthOptions) : null
+}
+
 export function requireSupabase(_req, res, next) {
   if (!supabaseAuth || !supabaseAdmin) {
     return res.status(503).json({ error: 'Account services are not configured on this server.' })

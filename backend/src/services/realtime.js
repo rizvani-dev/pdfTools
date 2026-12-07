@@ -13,4 +13,3 @@ export async function notifyUser(supabase, userId, { type, title, body = '', hre
 }
 
 export function emitUser(userId, event, payload) { io?.to(userRoom(userId)).emit(event, payload) }
-export function emitConversation(conversationId, event, payload) { io?.to(`conversation:${conversationId}`).emit(event, payload) }

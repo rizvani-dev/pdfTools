@@ -18,11 +18,12 @@ import { profileRouter, publicProfileRouter } from './routes/profile.routes.js'
 import { shareRouter } from './routes/share.routes.js'
 import { toolsRouter } from './routes/tools.routes.js'
 import { toolLikesRouter } from './routes/tool-likes.routes.js'
-import { socialRouter, isActiveConversationMember } from './routes/social.routes.js'
+import { socialRouter } from './routes/social.routes.js'
 import { setRealtimeServer, userRoom } from './services/realtime.js'
 import { errorHandler } from './middleware/validation.js'
 import { requireSupabase } from './lib/supabase.js'
 import { getAllowedOrigins } from './lib/origins.js'
+import { driveRouter } from './routes/drive.routes.js'
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
 
@@ -79,12 +80,13 @@ app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHe
 app.use('/api/tools', toolsRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/tool-likes', requireSupabase, toolLikesRouter)
-app.use('/api/jobs', requireSupabase, jobsRouter)
+app.use('/api/jobs', rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, jobsRouter)
+app.use('/api/drive', rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, driveRouter)
 app.use('/api/media', requireSupabase, mediaRouter)
 app.use('/api/profile', requireSupabase, publicProfileRouter)
 app.use('/api/profile', requireSupabase, profileRouter)
 app.use('/api/social', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, socialRouter)
-app.use('/api/share', requireSupabase, shareRouter)
+app.use('/api/share', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, shareRouter)
 app.use('/api/blog', requireSupabase, blogRouter)
 app.use('/api/admin', requireSupabase, adminRouter)
 app.use('/api/*path', (_req, res) => res.status(404).json({ error: 'API endpoint not found.' }))
@@ -97,7 +99,6 @@ const io = new SocketServer(httpServer, {
   path: '/socket.io',
 })
 setRealtimeServer(io)
-const onlineUsers = new Set()
 io.use(async (socket, next) => {
   try {
     const token = socket.handshake.auth?.token
@@ -111,21 +112,5 @@ io.use(async (socket, next) => {
 io.on('connection', socket => {
   const uid = socket.user.id
   socket.join(userRoom(uid))
-  socket.emit('presence:snapshot', [...onlineUsers])
-  if (!onlineUsers.has(uid)) io.emit('presence:update', { user_id: uid, online: true })
-  onlineUsers.add(uid)
-  socket.on('conversation:join', async conversationId => {
-    if (typeof conversationId !== 'string' || !await isActiveConversationMember(conversationId, uid)) return
-    socket.join(`conversation:${conversationId}`)
-  })
-  socket.on('conversation:leave', conversationId => socket.leave(`conversation:${conversationId}`))
-  socket.on('typing', async ({ conversation_id: conversationId, typing } = {}) => {
-    if (typeof conversationId !== 'string' || !await isActiveConversationMember(conversationId, uid)) return
-    socket.to(`conversation:${conversationId}`).emit('typing', { conversation_id: conversationId, user_id: uid, typing: Boolean(typing) })
-  })
-  socket.on('disconnect', async () => {
-    const remaining = await io.in(userRoom(uid)).fetchSockets()
-    if (!remaining.length) { onlineUsers.delete(uid); io.emit('presence:update', { user_id: uid, online: false }) }
-  })
 })
 httpServer.listen(port, () => console.log(`Toolify API listening on port ${port}`))

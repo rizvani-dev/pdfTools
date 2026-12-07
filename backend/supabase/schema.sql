@@ -597,8 +597,11 @@ create table if not exists public.file_shares (
         references public.jobs(id) on delete cascade,
     user_id uuid not null
         references auth.users(id) on delete cascade,
-    created_at timestamptz not null default now()
+    created_at timestamptz not null default now(),
+    click_count bigint not null default 0 check (click_count >= 0)
 );
+
+alter table public.file_shares add column if not exists click_count bigint not null default 0 check (click_count >= 0);
 
 alter table public.file_shares drop column if exists expires_at;
 
@@ -610,6 +613,15 @@ alter table public.file_shares enable row level security;
 -- Share tokens are accessed through the trusted Express API only.
 revoke all on public.file_shares from anon, authenticated;
 grant select, insert, delete on public.file_shares to service_role;
+
+create or replace function public.record_file_share_click(share_token text)
+returns bigint language sql security definer set search_path = '' as $$
+  update public.file_shares set click_count = click_count + 1
+  where token = share_token
+  returning click_count;
+$$;
+revoke all on function public.record_file_share_click(text) from public, anon, authenticated;
+grant execute on function public.record_file_share_click(text) to service_role;
 
 
 -- ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ import { optimizeBlogImage } from '../lib/blog-images.js'
 import { cleanBlogHtml } from '../lib/blog-content.js'
 import { normalizePublicMediaUrl, publicStorageUrl, supabaseAdmin } from '../lib/supabase.js'
 import { requireAdmin, requireAuth } from '../middleware/auth.js'
+import { deleteDriveFile, revokeDriveConnection } from '../services/google-drive.js'
 
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1 },
@@ -138,9 +139,13 @@ adminRouter.delete('/users/:id', async (req, res, next) => {
     const userId = parsedId.data
     if (userId === req.user.id) return res.status(400).json({ error: 'You cannot delete the account you are currently using.' })
 
-    const { data: jobs, error: jobsError } = await supabaseAdmin.from('jobs').select('storage_path').eq('user_id', userId)
+    const { data: jobs, error: jobsError } = await supabaseAdmin.from('jobs').select('storage_path,storage_provider,google_drive_file_id').eq('user_id', userId)
     if (jobsError) throw jobsError
     const pdfPaths = [...new Set((jobs || []).map(job => job.storage_path).filter(Boolean))]
+    for (const job of (jobs || []).filter(item => item.storage_provider === 'google_drive' && item.google_drive_file_id)) {
+      await deleteDriveFile(userId, job.google_drive_file_id)
+    }
+    await revokeDriveConnection(userId)
     for (let offset = 0; offset < pdfPaths.length; offset += 100) {
       const { error } = await supabaseAdmin.storage.from('pdf-files').remove(pdfPaths.slice(offset, offset + 100))
       if (error) throw error

@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { normalizePublicMediaUrl, supabaseAdmin, supabaseAuth } from '../lib/supabase.js'
+import { createSupabaseAuthClient, normalizePublicMediaUrl, supabaseAdmin, supabaseAuth } from '../lib/supabase.js'
 import { getAllowedOrigins } from '../lib/origins.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
 import { validate } from '../middleware/validation.js'
@@ -92,22 +92,49 @@ authRouter.post('/password-reset', async (req, res, next) => {
     const parsed = z.object({ email: z.email().trim().toLowerCase() }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: 'Enter a valid email address.' })
     const origin = getAllowedOrigins()[0]
-    await supabaseAuth.auth.resetPasswordForEmail(parsed.data.email, { redirectTo: `${origin}/auth/callback` })
-    return res.json({ message: 'If that account exists, a password reset link is on its way.' })
+    const { error } = await supabaseAuth.auth.resetPasswordForEmail(parsed.data.email, { redirectTo: `${origin}/auth/callback` })
+    // Keep the response identical for unknown addresses and email delivery errors.
+    if (error) return res.json({ message: 'If that account exists, a recovery code is on its way.' })
+    return res.json({ message: 'If that account exists, a recovery code is on its way.' })
+  } catch {
+    return res.json({ message: 'If that account exists, a recovery code is on its way.' })
+  }
+})
+
+authRouter.post('/password-reset/verify', async (req, res, next) => {
+  try {
+    const parsed = z.object({ email: z.email().trim().toLowerCase(), token: z.string().trim().min(6).max(12) }).safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'Enter the email and recovery code.' })
+    const auth = createSupabaseAuthClient()
+    const { data, error } = await auth.auth.verifyOtp({ email: parsed.data.email, token: parsed.data.token, type: 'recovery' })
+    if (error || !data.session || !data.user) return res.status(400).json({ error: 'This code is invalid, expired, or already used. Request a new code and try again.' })
+    return res.json({ session: { access_token: data.session.access_token, refresh_token: data.session.refresh_token, expires_at: data.session.expires_at, user: data.user } })
+  } catch (error) { return next(error) }
+})
+
+authRouter.post('/password/recovery', requireAuth, async (req, res, next) => {
+  try {
+    const parsed = z.object({ password: z.string().min(8).max(72), refresh_token: z.string().min(1) }).safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'Password must be between 8 and 72 characters.' })
+    const auth = createSupabaseAuthClient()
+    const accessToken = req.get('authorization').replace(/^Bearer\s+/i, '')
+    const { data: session, error: sessionError } = await auth.auth.setSession({ access_token: accessToken, refresh_token: parsed.data.refresh_token })
+    if (sessionError || session?.user?.id !== req.user.id) return res.status(401).json({ error: 'The recovery session is no longer valid. Request a new reset link.' })
+    const { error } = await auth.auth.updateUser({ password: parsed.data.password })
+    if (error) return res.status(400).json({ error: 'Could not update the password. Request a new recovery link and try again.' })
+    return res.json({ message: 'Password updated.' })
   } catch (error) { return next(error) }
 })
 
 authRouter.post('/password', requireAuth, async (req, res, next) => {
   try {
-    const parsed = z.object({ password: z.string().min(8).max(72) }).safeParse(req.body)
-    if (!parsed.success) return res.status(400).json({ error: 'Password must be between 8 and 72 characters.' })
-    const token = req.get('authorization').replace(/^Bearer\s+/i, '')
-    const response = await fetch(`${process.env.SUPABASE_URL}/auth/v1/user`, {
-      method: 'PUT',
-      headers: { apikey: process.env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: parsed.data.password }),
-    })
-    if (!response.ok) return res.status(400).json({ error: 'Could not update the password.' })
+    const parsed = z.object({ current_password: z.string().min(1).max(72), password: z.string().min(8).max(72) }).safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: 'Enter your current password and a new password between 8 and 72 characters.' })
+    const auth = createSupabaseAuthClient()
+    const { data: verified, error: verifyError } = await auth.auth.signInWithPassword({ email: req.user.email, password: parsed.data.current_password })
+    if (verifyError || verified.user?.id !== req.user.id) return res.status(401).json({ error: 'Your current password is incorrect. Use Forgot current password to recover access.' })
+    const { error } = await auth.auth.updateUser({ password: parsed.data.password })
+    if (error) return res.status(400).json({ error: 'Could not update the password.' })
     return res.json({ message: 'Password updated.' })
   } catch (error) { return next(error) }
 })
