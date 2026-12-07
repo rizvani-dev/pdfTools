@@ -151,7 +151,12 @@ export const api = {
     completeAuthSession: async tokens => (await client.post('/auth/session', tokens)).data,
     logout: () => client.post('/auth/logout').catch(() => {}),
     requestPasswordReset: async email => (await client.post('/auth/password-reset', { email })).data,
-    updatePassword: async password => (await client.post('/auth/password', { password })).data,
+    updatePassword: async credentials => (await client.post('/auth/password', credentials)).data,
+    verifyPasswordReset: async recovery => (await client.post('/auth/password-reset/verify', recovery)).data.session,
+    updateRecoveryPassword: async password => {
+      const session = getAuthSession()
+      return (await client.post('/auth/password/recovery', { password, refresh_token: session?.refresh_token })).data
+    },
   },
   profile: {
     get: async () => (await client.get('/profile')).data.profile,
@@ -169,14 +174,7 @@ export const api = {
   social: {
     notifications: async () => (await client.get('/social/notifications')).data.notifications,
     markRead: async payload => (await client.patch('/social/notifications/read', payload)).data,
-    conversations: async () => (await client.get('/social/conversations')).data.conversations,
-    direct: async username => (await client.post(`/social/direct/${encodeURIComponent(username)}`)).data.conversation_id,
-    createGroup: async (name, usernames) => (await client.post('/social/groups', { name, usernames })).data.conversation_id,
-    approve: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/approve`)).data,
-    reject: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/reject`)).data,
-    reject: async id => (await client.post(`/social/conversations/${encodeURIComponent(id)}/reject`)).data,
-    messages: async id => (await client.get(`/social/conversations/${encodeURIComponent(id)}/messages`)).data.messages,
-    send: async (id, body) => (await client.post(`/social/conversations/${encodeURIComponent(id)}/messages`, { body })).data.message,
+    clearNotifications: () => client.delete('/social/notifications'),
     fileRequests: async () => (await client.get('/social/file-requests')).data.requests,
     requestFile: async (username, message) => (await client.post(`/social/file-requests/${encodeURIComponent(username)}`, { message })).data.request,
     respondFileRequest: async (id, status, job_id) => (await client.patch(`/social/file-requests/${encodeURIComponent(id)}`, { status, job_id })).data,
@@ -194,7 +192,7 @@ export const api = {
     },
   },
   jobs: {
-    list: async () => (await client.get('/jobs')).data,
+    list: async params => (await client.get('/jobs', { params })).data,
     save: async (blob, metadata, onUploadProgress) => {
       const body = new FormData()
       body.append('output', blob, metadata.output_name)
@@ -212,6 +210,7 @@ export const api = {
       })).data.job
     },
     remove: id => client.delete(`/jobs/${encodeURIComponent(id)}`),
+    rename: async (id, output_name) => (await client.patch(`/jobs/${encodeURIComponent(id)}`, { output_name })).data.job,
     createShare: async id => (await client.post(`/jobs/${encodeURIComponent(id)}/share`)).data.share,
     download: async job => {
       try {
@@ -230,6 +229,12 @@ export const api = {
         throw new Error(errorMessage(error, 'Could not download this saved file.'))
       }
     },
+  },
+  drive: {
+    status: async () => (await client.get('/drive/status')).data.connection,
+    connect: async () => (await client.post('/drive/connect')).data.url,
+    preference: storage_preference => client.patch('/drive/preference', { storage_preference }),
+    disconnect: () => client.delete('/drive/connection'),
   },
   share: {
     details: async token => (await client.get(`/share/${encodeURIComponent(token)}/details`)).data.file,
