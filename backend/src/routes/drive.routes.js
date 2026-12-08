@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { supabaseAdmin } from '../lib/supabase.js'
 import { getAllowedOrigins } from '../lib/origins.js'
 import { requireAuth } from '../middleware/auth.js'
-import { createToolifyFolder, encryptRefreshToken, exchangeAuthorizationCode, getDriveConnection, getDriveStorageQuota, googleUserInfo, hashOAuthState, newOAuthValue, revokeDriveConnection } from '../services/google-drive.js'
+import { createToolifyFolder, encryptRefreshToken, exchangeAuthorizationCode, getDriveConnection, getDriveStorageQuota, googleUserInfo, hashOAuthState, newOAuthValue, revokeDriveConnection, validateDriveConfig } from '../services/google-drive.js'
 
 export const driveRouter = Router()
 const allowedOrigins = new Set(getAllowedOrigins())
@@ -20,9 +20,9 @@ driveRouter.post('/connect', requireAuth, async (req, res, next) => {
   try {
     const origin = req.get('origin')
     if (!origin || !allowedOrigins.has(origin)) return res.status(403).json({ error: 'This application origin is not allowed.' })
+    validateDriveConfig()
     const clientId = process.env.GOOGLE_CLIENT_ID
     const redirectUri = process.env.GOOGLE_REDIRECT_URI
-    if (!clientId || !redirectUri || !process.env.GOOGLE_CLIENT_SECRET || !process.env.GOOGLE_TOKEN_ENCRYPTION_KEY) return res.status(503).json({ error: 'Google Drive is not configured on this server.' })
     const state = newOAuthValue()
     const verifier = newOAuthValue(48)
     const challenge = createHash('sha256').update(verifier).digest('base64url')

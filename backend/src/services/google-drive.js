@@ -13,9 +13,17 @@ function config() {
     throw error
   }
   const key = Buffer.from(GOOGLE_TOKEN_ENCRYPTION_KEY, 'base64')
-  if (key.length !== 32) throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.')
+  if (key.length !== 32) {
+    const error = new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be the base64 value generated from 32 random bytes. Replace the example placeholder in your server environment.')
+    error.status = 503
+    throw error
+  }
   return { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET, redirectUri: GOOGLE_REDIRECT_URI, key }
 }
+
+// Validate all required settings before starting OAuth so configuration errors
+// are shown in the app instead of being hidden behind a failed callback.
+export function validateDriveConfig() { config() }
 
 export function hashOAuthState(state) { return createHash('sha256').update(state).digest('hex') }
 export function newOAuthValue(size = 32) { return randomBytes(size).toString('base64url') }

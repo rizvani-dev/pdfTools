@@ -16,7 +16,7 @@ The frontend is a static React/Vite site on Vercel. The Express API runs on Rail
    where p.id = u.id and u.email = 'you@example.com';
    ```
 
-The SQL creates the private `pdf-files` and `blog-media` buckets, profiles, jobs, blog tables, tool likes, and the admin-check function. Tool likes use a random browser ID and work without an account. Admin profile editing and account deletion are available in the control room; application routes do not provide role changes. Existing Supabase account and blog data remains in that project. New blog images are converted and resized to WebP on upload, and legacy JPEG/PNG blog images are served as cached WebP.
+The SQL creates the private `pdf-files` and `blog-media` buckets, profiles, jobs, file-share records, blog tables, tool likes, and the admin-check function. For an existing project, rerun schema.sql after deploying these changes to add usernames, share records, and blog view counts. Apply `google-drive.sql` separately as described in section 5 before deploying Drive-enabled backend code. Tool likes use a random browser ID and work without an account. Admin profile editing and account deletion are available in the control room; application routes do not provide role changes. Existing Supabase account and blog data remains in that project. New blog images are converted and resized to WebP on upload, and legacy JPEG/PNG blog images are served as cached WebP.
 
 ## 2. Deploy the API to Railway
 
@@ -27,7 +27,8 @@ The SQL creates the private `pdf-files` and `blog-media` buckets, profiles, jobs
    | --- | --- |
    | `NODE_ENV` | `production` |
    | `CLIENT_ORIGIN` | `https://toolify-pdf.vercel.app` (add only exact, trusted preview/custom-domain origins, comma-separated; never use `*`) |
-   | `PUBLIC_API_URL` | `https://pdftools-production-2045920f.up.railway.app` (public API origin used for blog and profile images) |
+   | `PUBLIC_API_URL` | `https://pdftools-production-2045920f.up.railway.app` (public API origin used for media, file shares, and profile previews) |
+   | `PUBLIC_SITE_URL` | `https://toolify-pdf.vercel.app` (public frontend origin used for social previews) |
    | `SUPABASE_URL` | Your Supabase project URL |
    | `SUPABASE_ANON_KEY` | Your Supabase publishable/anon key |
    | `SUPABASE_SERVICE_ROLE_KEY` | Your private Supabase service-role key |
@@ -83,11 +84,75 @@ The committed `frontend/.env.example` contains local development values only. `.
 
 The build pre-renders the public homepage, working tools, information pages, blog listing, and published blog articles. It also creates route-specific titles/descriptions/canonical URLs, JSON-LD for the app, `robots.txt`, and `sitemap.xml`. Configure `VITE_API_URL` during the Vercel build so it can retrieve published blog posts for pre-rendering and the sitemap.
 
-## 4. Set account and storage retention
+## 4. Set storage quota cleanup
 
-Saved outputs have a 24-hour deadline in the database. In Railway, configure a scheduled job using the `backend/` root directory, command `node src/scripts/cleanup-expired.js`, and schedule `*/15 * * * *`. Provide `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to the job as private variables.
+Saved files remain until their owner deletes them, with a 100 MiB quota per account. In Railway, configure a scheduled job using the `backend/` root directory, command `node src/scripts/cleanup-reservations.js`, and schedule `*/15 * * * *`. It removes only abandoned upload reservations older than six hours. Provide `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as private variables.
 
-## 5. Local development
+## 5. Google Drive storage
+
+Follow these steps in order. The Google account used for Google Cloud can differ from the email account you use to sign in to Toolify.
+
+### Step 1: Install the database tables
+
+1. Open your Supabase project and choose **SQL Editor**.
+2. In this repository, open `backend/supabase/google-drive.sql`, copy the entire file, paste it into a new Supabase query, and choose **Run**.
+3. Wait for a success message. This migration adds the tables and columns used by Drive and the `/api/jobs` page. If jobs still show a 500 error, open **Railway → your API service → Deployments → latest deployment → View Logs** and look for the first database error.
+
+Existing saved files remain in Supabase Storage as local files. PostgreSQL stores file metadata only.
+
+### Step 2: Register the callback with Google
+
+1. Open Google Cloud Console and select the project that owns your OAuth client.
+2. Make sure **Google Drive API** is enabled.
+3. Open **APIs & Services → Credentials** and click the OAuth client used by Toolify. It must be a **Web application** client.
+4. Under **Authorized redirect URIs**, add this exact line, with no spaces or extra slash at the end:
+
+   `https://pdftools-production-2045920f.up.railway.app/api/drive/callback`
+
+5. Click **Save**. This entry must be under **Authorized redirect URIs**, not **Authorized JavaScript origins**.
+
+If Google still shows `redirect_uri_mismatch`, look at the `redirect_uri=` value on that error page. Copy that complete value into **Authorized redirect URIs** and save. It must belong to the same Google OAuth client whose client ID is configured on Railway.
+
+### Step 3: Set the Railway variables
+
+Open **Railway → your API service → Variables**. Add or update these variables. Do not put the client secret or encryption key in Vercel or frontend files.
+
+| Variable | Value |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | Client ID shown on the Google OAuth Web application page |
+| `GOOGLE_CLIENT_SECRET` | Client secret shown for that same Google OAuth client |
+| `GOOGLE_REDIRECT_URI` | `https://pdftools-production-2045920f.up.railway.app/api/drive/callback` |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Generate as described below; paste only the printed value |
+
+To generate the encryption key on Windows, open PowerShell, run this **whole command**, then copy its output:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+The output is a string ending in `=`. Paste the output alone into Railway's `GOOGLE_TOKEN_ENCRYPTION_KEY` value field. Do not paste `node -e`, `console.log`, quotation marks, or the example text `BASE64_32_BYTE_KEY`. Generate it once and keep it unchanged: changing it later prevents Toolify from reading Drive tokens already saved in the database.
+
+After adding the variables, Railway should redeploy the API. If it does not, open the service and click **Deploy** to redeploy the latest code. The local `backend/.env` uses the localhost callback for local development; it is separate from Railway's production variables. Replace its example encryption-key placeholder only if you run the backend locally. Use a stable key for any environment connected to Drive tokens in the database.
+
+### Step 4: Try the connection again
+
+1. Open the live Toolify site and sign in with your existing email account.
+2. Go to **Profile → Google Drive storage → Connect Google Drive**.
+3. Choose a Google account and approve the request.
+
+The app requests `drive.file` plus Google account identity and creates a `Toolify Files` folder. If Google's consent screen is in testing mode, add the Google account you are testing with as a test user in the consent-screen settings.
+
+### Related errors
+
+- `redirect_uri_mismatch`: Google Cloud's **Authorized redirect URIs** entry and Railway's `GOOGLE_REDIRECT_URI` do not exactly match the `redirect_uri=` shown on Google's error page.
+- `GOOGLE_TOKEN_ENCRYPTION_KEY must be ... 32 random bytes`: Railway still has the placeholder or the command was pasted instead of its output. Generate a key using the command above and paste only its output.
+- `/api/jobs` returns 500: the Supabase migration in Step 1 is missing or failed; check the first database error in Railway logs.
+- Socket.IO WebSocket console error: deploy the current frontend; it starts realtime with polling and upgrades to WebSocket when the host supports it.
+
+The Files page reports Toolify local storage separately from Drive and shows the connection status; Profile settings displays Drive quota returned by the Google API when available. Selecting **Auto** stores files locally until the 100 MiB local quota would be exceeded, then uses a connected Drive. Selecting Google Drive stores new files in the app's folder. A Drive disconnect is blocked while Toolify-managed Drive files remain, so delete those files from Toolify first.
+
+## 6. Local development
+
 
 From the repository root:
 
@@ -101,7 +166,14 @@ The frontend proxies `/api` to `http://localhost:3000`, matching the backend's l
 ## Operational notes
 
 - API tools accept PDFs/JPEGs up to 50 MB each, 20 files, and 100 MB combined. PDF processing runs in bounded server memory; do not raise these limits without checking Railway container memory and process limits.
-- Temporary tool uploads are held in process memory while the request runs and are not written to disk. Saved output files go to private Supabase Storage only after the user selects **Save to my files**.
-- Auth tokens are kept in browser `sessionStorage` for the active tab and sent to the API as bearer tokens. Protect blog content and all other user-generated HTML with the existing API sanitizer.
+- Temporary tool uploads are held in process memory while the request runs and are not written to disk. Saved outputs go to private Supabase Storage or, when selected or the local quota is full, the user's Google Drive. PostgreSQL stores metadata only.
+- Auth tokens are kept in browser `localStorage` so users stay signed in across browser restarts, and sent to the API as bearer tokens. Protect blog content and all other user-generated HTML with the existing API sanitizer.
 - If the site uses Vercel preview URLs, list each permitted origin in `CLIENT_ORIGIN`; do not use `*` for CORS.
-- Back up the Supabase database and Storage separately. The 24-hour job is for saved PDF outputs; it does not delete blog media.
+- Back up the Supabase database and Storage separately. The reservation cleanup job never deletes saved files or blog media.
+### Realtime and social features
+
+Apply `backend/supabase/social.sql` in the Supabase SQL Editor after the main `schema.sql` migration. Then apply `backend/supabase/upgrade-performance.sql` to add share click analytics and remove the retired chat tables and message notifications. The latter permanently deletes chat history, matching the product removal. Notifications still use the authenticated Socket.IO connection on the existing Railway backend origin.
+
+For email-code password recovery, configure the Supabase Auth recovery email template to include the one-time token (`{{ .Token }}`) and retain SMTP delivery. Keep the `{{ .ConfirmationURL }}` link in the same template so older recovery links continue to work.
+
+Shares created before the backend fix may still point at a storage object that has already been deleted. The database cannot recreate missing file bytes; the owner must save the output again and create a fresh share link in that case.

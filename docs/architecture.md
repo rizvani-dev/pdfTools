@@ -11,7 +11,7 @@ React/Vite frontend (Vercel)
 
 ## Frontend
 
-`frontend/` contains the React app, route UI, Axios API client, and Vite build. The frontend has no Supabase client or Supabase credentials. It stores the short-lived access/refresh token pair in `sessionStorage` for the current tab, sends access tokens as bearer headers, and refreshes them through the API. Axios handles multipart PDF uploads, API errors, downloads, and progress for the upload portion.
+`frontend/` contains the React app, route UI, Axios API client, and Vite build. The frontend has no Supabase client or Supabase credentials. It stores the short-lived access/refresh token pair in `localStorage` to keep users signed in across browser restarts, sends access tokens as bearer headers, and refreshes them through the API. Axios handles multipart PDF uploads, API errors, downloads, and progress for the upload portion.
 
 Public pages are pre-rendered at build time. `frontend/scripts/generate-seo.js` includes canonical/title/description metadata, software JSON-LD, route HTML, a sitemap, and robots rules. If `VITE_API_URL` is set during build, it also fetches published blog entries and pre-renders their pages.
 
@@ -25,7 +25,7 @@ The four implemented PDF tools run on the Express server. Upload limits are 50 M
 
 ## Data and storage
 
-Supabase remains the identity, database, and object-storage provider; Vercel and serv00 do not share a local database. The API mediates every browser operation. Saved PDFs use the private `pdf-files` bucket. Blog/profile images use `blog-media`. The `jobs` table records owner, metadata, and a 24-hour expiration time. Configure the serv00 cron job from [`deployment.md`](deployment.md) to remove expired objects and rows.
+Supabase remains the identity, database, and object-storage provider; Vercel and serv00 do not share a local database. The API mediates every browser operation. Saved PDFs use the private `pdf-files` bucket. Blog/profile images use `blog-media`. The `jobs` table records owner and saved-file metadata. Saved files stay in private storage until the owner deletes them, subject to a 100 MiB per-account quota. A cleanup job removes only abandoned upload reservations.
 
 Public blog reads and blog/profile image uploads and delivery are served by the API. Blog likes require an authenticated user; tool-card likes are stored per browser visitor. New comments are held for moderation, and all administrator actions require an account whose database role is `admin`. Blog images are resized and converted to WebP. The API sanitizes rich post HTML both when saving and when returning a post.
 

@@ -43,7 +43,9 @@ export function connectRealtime() {
   const session = getAuthSession()
   if (!session?.access_token) return null
   const socketOrigin = configuredBaseURL.replace(/\/api\/?$/, '') || window.location.origin
-  return io(socketOrigin, { path: '/socket.io', auth: { token: session.access_token }, transports: ['websocket', 'polling'], reconnection: true })
+  // Start with polling so the connection still works on hosts or proxies that
+  // reject WebSocket upgrades; Socket.IO upgrades it when WebSockets are available.
+  return io(socketOrigin, { path: '/socket.io', auth: { token: session.access_token }, transports: ['polling', 'websocket'], reconnection: true })
 }
 
 async function cachedPublicGet(key, request) {
