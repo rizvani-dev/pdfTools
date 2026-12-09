@@ -200,7 +200,8 @@ export const api = {
     clearNotifications: () => client.delete('/social/notifications'),
     fileRequests: async () => (await client.get('/social/file-requests')).data.requests,
     requestFile: async (username, message) => (await client.post(`/social/file-requests/${encodeURIComponent(username)}`, { message })).data.request,
-    respondFileRequest: async (id, status, job_id) => (await client.patch(`/social/file-requests/${encodeURIComponent(id)}`, { status, job_id })).data,
+    respondFileRequest: async (id, status, job_id, access_duration = 'permanent') => (await client.patch(`/social/file-requests/${encodeURIComponent(id)}`, { status, job_id, access_duration })).data,
+    deleteFileRequest: id => client.delete(`/social/file-requests/${encodeURIComponent(id)}`),
     downloadSharedFile: async id => {
       try {
         const response = await client.get(`/social/file-requests/${encodeURIComponent(id)}/download`, { responseType: 'blob' })
@@ -235,6 +236,7 @@ export const api = {
     remove: id => client.delete(`/jobs/${encodeURIComponent(id)}`),
     rename: async (id, output_name) => (await client.patch(`/jobs/${encodeURIComponent(id)}`, { output_name })).data.job,
     createShare: async id => (await client.post(`/jobs/${encodeURIComponent(id)}/share`)).data.share,
+    deleteShare: id => client.delete(`/jobs/${encodeURIComponent(id)}/share`),
     download: async job => {
       try {
         const response = await client.get(`/jobs/${encodeURIComponent(job.id)}/download`, { responseType: 'blob' })

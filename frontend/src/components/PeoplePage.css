@@ -1,0 +1,27 @@
+.people-page .people-inbox{max-width:860px;padding:22px 24px;box-shadow:0 12px 34px #1938580a}
+.people-inbox-count{display:grid;place-items:center;min-width:30px;height:30px;border-radius:50%;background:#edf5ff;color:#287ce0;font-size:12px;font-weight:800}
+.file-request-list{display:grid;gap:8px;padding-top:12px}
+.file-request-row{min-width:0;display:flex;align-items:center;gap:14px;padding:13px;border:1px solid #edf1f5;border-radius:13px;background:#fff;transition:border-color .18s,background .18s,transform .18s}
+.file-request-row:hover,.file-request-row.highlighted{border-color:#cfe2fa;background:#f8fbff}
+.file-request-row.highlighted{box-shadow:0 0 0 3px #287ce012}
+.file-request-row .file-request-avatar{width:48px!important;height:48px!important;flex:0 0 48px!important;overflow:hidden;border:2px solid white;box-shadow:0 0 0 1px #e5ebf2}
+.file-request-row .file-request-copy{display:grid;gap:5px;flex:1;min-width:0}
+.file-request-row .file-request-copy b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-request-row .file-request-copy small{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.request-status{width:max-content;padding:4px 8px;border-radius:999px;background:#f2f5f8;color:#768599;font-size:9px;font-weight:700;text-transform:capitalize}
+.request-status-approved{background:#eaf8f2;color:#298763}.request-status-pending{background:#fff6e7;color:#aa7828}.request-status-expired,.request-status-rejected{background:#fff0f0;color:#bb5c5c}
+.request-modal-backdrop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:20px;background:#12243b80;backdrop-filter:blur(5px)}
+.request-modal{position:relative;width:min(100%,520px);max-height:min(88dvh,760px);overflow:auto;padding:30px;border:1px solid #e5ecf4;border-radius:22px;background:#fff;box-shadow:0 28px 90px #10243d40;animation:request-modal-in .18s ease-out}
+.request-modal h2{margin:8px 0 22px;color:#20364f;font:800 25px/1.2 Manrope,sans-serif;letter-spacing:-.7px}
+.request-modal-close{position:absolute;top:20px;right:20px}
+.request-person{display:flex;align-items:center;gap:13px;padding:15px;border:1px solid #edf1f5;border-radius:14px;background:#f9fbfd}
+.request-person>span:last-child{display:grid;gap:5px}.request-person b{color:#344b63;font-size:13px}.request-person small{color:#8795a5;font-size:11px}
+.request-message{margin:16px 0;padding:14px 16px;border-left:3px solid #72a8e6;border-radius:0 11px 11px 0;background:#f4f8fd;color:#51677f;font-size:12px;line-height:1.65;white-space:pre-wrap}
+.request-file-summary,.request-access-note{display:flex;align-items:center;gap:11px;margin-top:13px;padding:13px;border:1px solid #edf1f5;border-radius:12px;color:#4385cd}
+.request-file-summary>span{display:grid;gap:4px;min-width:0}.request-file-summary b{overflow:hidden;color:#344a61;font-size:11px;text-overflow:ellipsis}.request-file-summary small,.request-access-note span{color:#79899c;font-size:10px}
+.request-approval-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}.request-approval-fields .field-label{display:grid;gap:7px;font-size:11px;font-weight:700;color:#586b81}
+.request-download{width:100%;margin-top:16px}
+.request-modal-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:9px;margin-top:22px;padding-top:17px;border-top:1px solid #edf1f5}
+.request-modal-actions .request-delete{margin-right:auto;color:#a75d5d}
+@keyframes request-modal-in{from{opacity:0;transform:translateY(8px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(max-width:680px){.people-page .people-inbox{padding:15px}.file-request-row{gap:10px;padding:10px}.file-request-row .button{flex:0 0 auto}.request-modal-backdrop{padding:9px;align-items:end}.request-modal{width:100%;max-height:88dvh;padding:22px 18px;border-radius:20px 20px 12px 12px}.request-modal h2{font-size:22px}.request-approval-fields{grid-template-columns:1fr}.request-modal-actions{justify-content:stretch}.request-modal-actions .button{flex:1}.request-modal-actions .request-delete{margin-right:0}}

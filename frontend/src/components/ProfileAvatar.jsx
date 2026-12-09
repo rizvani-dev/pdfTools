@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 
-export function ProfileAvatar({ user, size = 40 }) {
+export const ProfileAvatar = memo(function ProfileAvatar({ user = {}, size = 40, className = '' }) {
   const email = user.email?.trim().toLowerCase() || ''
   const metadataAvatar = user.avatar_url || user.user_metadata?.avatar_url || user.user_metadata?.picture
   const [imageFailed, setImageFailed] = useState(false)
@@ -9,6 +9,7 @@ export function ProfileAvatar({ user, size = 40 }) {
   const image = metadataAvatar && !imageFailed ? metadataAvatar : null
 
   return <span
+    className={className}
     role="img"
     aria-label={`${email || 'User'} profile`}
     style={{
@@ -29,4 +30,4 @@ export function ProfileAvatar({ user, size = 40 }) {
       ? <img src={image} alt="" onError={() => setImageFailed(true)} loading="lazy" decoding="async" style={{ height: '100%', objectFit: 'cover', width: '100%' }} />
       : initials}
   </span>
-}
+})
