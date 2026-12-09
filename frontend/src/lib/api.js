@@ -18,6 +18,18 @@ let refreshRequest
 let blogListCache
 let blogListCacheAt = 0
 
+function refreshAuthSession(refreshToken) {
+  if (!refreshRequest) {
+    refreshRequest = axios.post(`${baseURL}/auth/refresh`, { refresh_token: refreshToken }, { timeout: 20_000 })
+      .then(({ data }) => {
+        setAuthSession(data.session)
+        return data.session
+      })
+      .finally(() => { refreshRequest = undefined })
+  }
+  return refreshRequest
+}
+
 function networkErrorMessage() {
   const origin = globalThis.location?.origin || 'this site'
   return `Could not reach the Toolify API. Check that the backend is online, VITE_API_URL is correct, and Railway CLIENT_ORIGIN allows ${origin}.`
@@ -56,8 +68,19 @@ async function cachedPublicGet(key, request) {
   return value
 }
 
-client.interceptors.request.use(config => {
-  const session = getAuthSession()
+client.interceptors.request.use(async config => {
+  let session = getAuthSession()
+  const skipped = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/session', '/auth/password-reset', '/auth/password-reset/verify']
+  const needsAuthRefresh = session?.refresh_token && session.expires_at
+    && Number(session.expires_at) * 1000 < Date.now() + 30_000
+    && !skipped.some(path => config.url?.startsWith(path))
+  if (needsAuthRefresh) {
+    try { session = await refreshAuthSession(session.refresh_token) }
+    catch (error) {
+      setAuthSession(null)
+      throw error
+    }
+  }
   if (session?.access_token) config.headers.Authorization = `Bearer ${session.access_token}`
   return config
 })
@@ -77,15 +100,13 @@ client.interceptors.response.use(response => response, async error => {
   }
   request._retried = true
   try {
-    refreshRequest ||= axios.post(`${baseURL}/auth/refresh`, { refresh_token: current.refresh_token }, { timeout: 20_000 })
-    const { data } = await refreshRequest
-    setAuthSession(data.session)
-    request.headers.Authorization = `Bearer ${data.session.access_token}`
+    const session = await refreshAuthSession(current.refresh_token)
+    request.headers.Authorization = `Bearer ${session.access_token}`
     return client(request)
   } catch (refreshError) {
     setAuthSession(null)
     throw refreshError
-  } finally { refreshRequest = undefined }
+  }
 })
 
 function errorMessage(error, fallback = 'The request could not be completed.') {
@@ -147,7 +168,7 @@ export const api = {
   },
   auth: {
     me: async () => (await client.get('/auth/me')).data.user,
-    refresh: async refresh_token => (await client.post('/auth/refresh', { refresh_token })).data.session,
+    refresh: refresh_token => refreshAuthSession(refresh_token),
     login: async credentials => (await client.post('/auth/login', credentials)).data,
     register: async credentials => (await client.post('/auth/register', credentials)).data,
     completeAuthSession: async tokens => (await client.post('/auth/session', tokens)).data,
