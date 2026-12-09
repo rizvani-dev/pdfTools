@@ -19,6 +19,7 @@ export const jobsRouter = Router()
 jobsRouter.use(requireAuth)
 
 jobsRouter.get('/', async (req, res, next) => {
+  let stage = 'read jobs'
   try {
     const page = Math.max(1, Math.min(10000, Number.parseInt(req.query.page, 10) || 1))
     const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 50))
@@ -29,23 +30,47 @@ jobsRouter.get('/', async (req, res, next) => {
     if (provider) query = query.eq('storage_provider', provider)
     if (search) query = query.ilike('output_name', `%${search}%`)
     query = query.order(sort, { ascending: req.query.direction === 'asc' }).range((page - 1) * limit, page * limit - 1)
-    const [{ data, error, count }, { data: analytics, error: analyticsError }, connection] = await Promise.all([
+    const [jobsResult, analyticsResult, connectionResult] = await Promise.allSettled([
       query,
       supabaseAdmin.rpc('get_storage_analytics', { request_user_id: req.user.id }),
       getDriveConnection(req.user.id),
     ])
+    if (jobsResult.status === 'rejected') throw jobsResult.reason
+    const { data, error, count } = jobsResult.value
     if (error) throw error
+    const { data: analytics, error: analyticsError } = analyticsResult.status === 'fulfilled'
+      ? analyticsResult.value
+      : { data: null, error: analyticsResult.reason }
     if (analyticsError && !/get_storage_analytics|function.*not found|schema cache/i.test(analyticsError.message || '')) throw analyticsError
+    if (connectionResult.status === 'rejected') console.warn('[jobs] Drive connection status unavailable', connectionResult.reason?.code)
+    const connection = connectionResult.status === 'fulfilled' ? connectionResult.value : null
     const totals = analytics || { local_used_bytes: 0, local_file_count: 0, google_drive_used_bytes: 0, google_drive_file_count: 0, combined_managed_bytes: 0, combined_file_count: 0 }
     const ids = (data || []).map(job => job.id)
-    const { data: shares, error: shareError } = ids.length ? await supabaseAdmin.from('file_shares').select('token,job_id,click_count,created_at').eq('user_id', req.user.id).in('job_id', ids).order('created_at', { ascending: true }) : { data: [], error: null }
-    if (shareError) throw shareError
+    stage = 'read share links'
+    let shares = []
+    if (ids.length) {
+      let shareResult = await supabaseAdmin.from('file_shares').select('token,job_id,click_count,created_at').eq('user_id', req.user.id).in('job_id', ids).order('created_at', { ascending: true })
+      // Older production databases may not yet have the optional analytics column.
+      // Keep saved files visible while returning zero clicks until the migration is applied.
+      if (shareResult.error && /click_count|column/i.test(shareResult.error.message || '')) {
+        console.warn('[jobs] file_shares.click_count is missing; apply the share analytics migration')
+        shareResult = await supabaseAdmin.from('file_shares').select('token,job_id,created_at').eq('user_id', req.user.id).in('job_id', ids).order('created_at', { ascending: true })
+        if (!shareResult.error) shareResult.data = (shareResult.data || []).map(share => ({ ...share, click_count: 0 }))
+      }
+      if (shareResult.error && /file_shares|schema cache|relation .* does not exist/i.test(shareResult.error.message || '')) {
+        console.error('[jobs] share metadata is unavailable; apply the social schema migration', shareResult.error.code)
+      } else if (shareResult.error) throw shareResult.error
+      shares = shareResult.data || []
+    }
     const shareByJob = new Map((shares || []).map(share => [share.job_id, share]))
     return res.json({ jobs: (data || []).map(job => ({ ...job, storage_provider: job.storage_provider || 'local', share: shareByJob.get(job.id) || null })),
       pagination: { page, limit, total: count || 0, pages: Math.ceil((count || 0) / limit) },
       storage: { ...totals, local_remaining_bytes: Math.max(0, 100 * 1024 * 1024 - Number(totals.local_used_bytes || 0)), local_limit_bytes: 100 * 1024 * 1024 },
       storage_used_bytes: Number(totals.local_used_bytes || 0), storage_limit_bytes: 100 * 1024 * 1024, drive_connection: connection })
-  } catch (error) { return next(error) }
+  } catch (error) {
+    console.error(`[jobs] ${stage} failed`, { code: error.code, message: error.message })
+    return next(error)
+  }
 })
 
 jobsRouter.post('/', upload.single('output'), async (req, res, next) => {
@@ -212,6 +237,19 @@ jobsRouter.post('/:id/share', async (req, res, next) => {
     const { data: created, error } = await supabaseAdmin.from('file_shares').insert({ token, job_id: job.id, user_id: req.user.id }).select('token,click_count,created_at').single()
     if (error) throw error
     return res.status(201).json({ share: { ...created, url: `${siteOrigin}/share/${token}` } })
+  } catch (error) { return next(error) }
+})
+
+jobsRouter.delete('/:id/share', async (req, res, next) => {
+  try {
+    const { data: job, error: jobError } = await supabaseAdmin.from('jobs').select('id')
+      .eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle()
+    if (jobError) throw jobError
+    if (!job) return res.status(404).json({ error: 'Saved file not found.' })
+    const { error } = await supabaseAdmin.from('file_shares').delete()
+      .eq('job_id', job.id).eq('user_id', req.user.id)
+    if (error) throw error
+    return res.status(204).end()
   } catch (error) { return next(error) }
 })
 
