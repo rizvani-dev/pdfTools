@@ -7,10 +7,18 @@ alter table public.jobs
     check (storage_provider in ('local','google_drive')),
   add column if not exists google_drive_file_id text;
 
+-- Saving outputs uses this key to make retries safe when a browser request
+-- times out after the file upload or database insert has already completed.
+-- Keep it here as well as social.sql so Drive-enabled deployments have the
+-- complete saved-file schema even when they have not enabled social features.
+alter table public.jobs add column if not exists idempotency_key uuid;
+
 create index if not exists jobs_user_provider_created_idx
   on public.jobs(user_id,storage_provider,created_at desc);
 create unique index if not exists jobs_google_drive_file_unique
   on public.jobs(user_id,google_drive_file_id) where google_drive_file_id is not null;
+create unique index if not exists jobs_user_idempotency_unique
+  on public.jobs(user_id,idempotency_key) where idempotency_key is not null;
 
 create table if not exists public.google_drive_connections (
   user_id uuid primary key references auth.users(id) on delete cascade,

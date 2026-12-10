@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { supabaseAdmin } from '../lib/supabase.js'
 import { toolifyFilename } from '../lib/filenames.js'
 import { requireAuth } from '../middleware/auth.js'
-import { deleteDriveFile, renameDriveFile, uploadDriveFile } from '../services/google-drive.js'
+import { deleteDriveFile, getDriveConnection, renameDriveFile, uploadDriveFile } from '../services/google-drive.js'
 import { downloadSavedFile } from '../services/saved-files.js'
 
 // Keep the request limit aligned with the private storage bucket limit so an
