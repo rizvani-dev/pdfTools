@@ -109,20 +109,34 @@ export default function PeoplePage({ session }) {
   const otherPerson = activeRequest && (activeRequest.requester_id === session?.user?.id ? activeRequest.recipient : activeRequest.requester)
   const incoming = activeRequest?.recipient_id === session?.user?.id
   const isExpired = activeRequest?.access_expires_at && new Date(activeRequest.access_expires_at).getTime() <= Date.now()
+  const incomingRequests = fileRequests.filter(request => request.recipient_id === session?.user?.id)
+  const sentRequests = fileRequests.filter(request => request.requester_id === session?.user?.id)
+
+  function renderRequestSection(title, description, requests, emptyMessage) {
+    return <section className="request-group" aria-label={title}>
+      <div className="request-group-head"><span><b>{title}</b><small>{description}</small></span><span className="request-group-count">{requests.length}</span></div>
+      {requests.length ? <div className="file-request-list">{requests.map(request => {
+        const isIncoming = request.recipient_id === session.user.id
+        const person = isIncoming ? request.requester : request.recipient
+        const expired = request.access_expires_at && new Date(request.access_expires_at).getTime() <= Date.now()
+        return <article className={'file-request-row' + (linkedRequestId === request.id ? ' highlighted' : '')} key={request.id}>
+          <ProfileAvatar className="file-request-avatar" user={person || {}} size={48}/>
+          <div className="file-request-copy"><b>{isIncoming ? `${person?.display_name || person?.username || 'A member'} sent a file request` : `Request to ${person?.display_name || person?.username || 'a member'}`}</b><small>{request.message || request.file?.output_name || 'No message included'}</small><span className={'request-status request-status-' + (expired ? 'expired' : request.status)}>{accessLabel(request)}</span></div>
+          <button className="button button-outline button-small" onClick={() => setActiveRequestId(request.id)}>Review</button>
+        </article>
+      })}</div> : <p className="request-group-empty">{emptyMessage}</p>}
+    </section>
+  }
 
   return <div className="page-wrap people-page">
     <div className="breadcrumb"><Link to="/">Home</Link><span>/</span>People</div>
     <div className="page-heading"><div className="section-kicker">FILE REQUESTS</div><h1>Find people.</h1><p>Request a file or share a saved output with access that expires when you choose.</p></div>
-    {session && <section className="people-inbox"><div className="people-inbox-head"><span><b>File requests</b><small>Share links stay private and can be revoked at any time.</small></span><span className="people-inbox-count">{fileRequests.length}</span></div>
-      {requestsLoading ? <div className="empty-state"><span className="busy-loader"/>Loading file requests…</div> : fileRequests.length ? <div className="file-request-list">{fileRequests.map(request => {
-        const isIncoming = request.recipient_id === session.user.id
-        const person = isIncoming ? request.requester : request.recipient
-        return <article className={'file-request-row' + (linkedRequestId === request.id ? ' highlighted' : '')} key={request.id}>
-          <ProfileAvatar className="file-request-avatar" user={person || {}} size={48}/>
-          <div className="file-request-copy"><b>{isIncoming ? `${person?.display_name || person?.username || 'A member'} sent a file request` : `Request to ${person?.display_name || person?.username || 'a member'}`}</b><small>{request.message || request.file?.output_name || 'No message included'}</small><span className={'request-status request-status-' + (isExpired ? 'expired' : request.status)}>{accessLabel(request)}</span></div>
-          <button className="button button-outline button-small" onClick={() => setActiveRequestId(request.id)}>Review</button>
-        </article>
-      })}</div> : <p className="people-help">No file requests yet.</p>}</section>}
+    {session && <section className="people-inbox"><div className="people-inbox-head"><span><b>Your file requests</b><small>Review requests you received and track the files you requested.</small></span><span className="people-inbox-count">{fileRequests.length}</span></div>
+      {requestsLoading ? <div className="empty-state"><span className="busy-loader"/>Loading file requests…</div> : <div className="request-groups">
+        {renderRequestSection('Received requests', 'People asking you to share a saved file.', incomingRequests, 'No one has requested a file from you yet.')}
+        {renderRequestSection('Requests you sent', 'Files you asked other members to share.', sentRequests, 'You have not requested any files yet.')}
+      </div>}
+    </section>}
     <label className="directory-search"><Search/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search usernames" aria-label="Search usernames"/></label>
     {busy && <p className="people-help">Searching…</p>}{query.trim().length < 2 ? <p className="people-help">Enter at least 2 characters.</p> : !busy && !profiles.length ? <div className="empty-state"><Users/><h3>No profiles found</h3><p>Try another username.</p></div> : <div className="people-grid">{profiles.map(profile => <div className="person-card" key={profile.username}><Link className="person-card-profile" to={'/u/' + profile.username}><ProfileAvatar user={profile} size={54}/><span><b>{profile.display_name || profile.username}</b><small>@{profile.username}</small></span></Link><button className="button button-outline button-small" onClick={() => requestFile(profile)}>Request file</button></div>)}</div>}
 

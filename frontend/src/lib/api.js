@@ -290,6 +290,9 @@ export const api = {
     view: async postId => (await client.post(`/blog/${encodeURIComponent(postId)}/view`)).data,
     comment: async (postId, body) => (await client.post(`/blog/${encodeURIComponent(postId)}/comments`, { body })).data,
   },
+  ads: {
+    active: async () => (await client.get('/ads')).data.ads,
+  },
   admin: {
     load: async () => (await client.get('/admin')).data,
     createPost: async post => (await client.post('/admin/posts', post)).data.post,
@@ -300,6 +303,14 @@ export const api = {
       body.append('image', file)
       return (await client.post('/admin/media', body)).data.url
     },
+    uploadAdImage: async file => {
+      const body = new FormData()
+      body.append('image', file)
+      return (await client.post('/admin/ads/media', body)).data
+    },
+    createAd: async ad => (await client.post('/admin/ads', ad)).data.ad,
+    updateAd: async (id, ad) => (await client.put(`/admin/ads/${encodeURIComponent(id)}`, ad)).data.ad,
+    deleteAd: id => client.delete(`/admin/ads/${encodeURIComponent(id)}`),
     updateUser: async (id, profile) => (await client.put(`/admin/users/${encodeURIComponent(id)}`, profile)).data.user,
     deleteUser: id => client.delete(`/admin/users/${encodeURIComponent(id)}`),
     moderateComment: async (id, approved) => (await client.put(`/admin/comments/${encodeURIComponent(id)}`, { approved })).data.comment,

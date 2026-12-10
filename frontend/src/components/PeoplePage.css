@@ -1,5 +1,11 @@
 .people-page .people-inbox{max-width:860px;padding:22px 24px;box-shadow:0 12px 34px #1938580a}
 .people-inbox-count{display:grid;place-items:center;min-width:30px;height:30px;border-radius:50%;background:#edf5ff;color:#287ce0;font-size:12px;font-weight:800}
+.request-groups{display:grid;gap:16px;padding-top:14px}
+.request-group{padding:14px;border:1px solid #edf1f5;border-radius:14px;background:linear-gradient(145deg,#fff,#fbfdff)}
+.request-group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:1px 2px 11px;border-bottom:1px solid #edf1f5}
+.request-group-head>span:first-child{display:grid;gap:4px}.request-group-head b{color:#344b63;font:750 12px Manrope,sans-serif}.request-group-head small{color:#8794a3;font-size:10px}
+.request-group-count{display:grid;place-items:center;min-width:25px;height:25px;padding:0 7px;border-radius:9px;background:#f0f5fb;color:#55718f;font-size:10px;font-weight:800}
+.request-group-empty{margin:0;padding:17px 4px 3px;color:#8996a5;font-size:11px}
 .file-request-list{display:grid;gap:8px;padding-top:12px}
 .file-request-row{min-width:0;display:flex;align-items:center;gap:14px;padding:13px;border:1px solid #edf1f5;border-radius:13px;background:#fff;transition:border-color .18s,background .18s,transform .18s}
 .file-request-row:hover,.file-request-row.highlighted{border-color:#cfe2fa;background:#f8fbff}
