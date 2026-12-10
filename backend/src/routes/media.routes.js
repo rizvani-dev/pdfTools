@@ -11,7 +11,7 @@ export const mediaRouter = Router()
 mediaRouter.get('/blog/:folder/:userId/:filename', async (req, res, next) => {
   const { folder, userId, filename } = req.params
   const extension = filename.split('.').pop()?.toLowerCase()
-  if (!['blog', 'profiles'].includes(folder) || !/^[0-9a-f-]{36}$/i.test(userId) ||
+  if (!['blog', 'profiles', 'ads'].includes(folder) || !/^[0-9a-f-]{36}$/i.test(userId) ||
       !/^[0-9a-f-]{36}\.(jpg|jpeg|png|webp|gif)$/i.test(filename)) {
     return res.status(404).end()
   }

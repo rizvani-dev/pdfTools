@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { supabaseAdmin } from './lib/supabase.js'
 import { adminRouter } from './routes/admin.routes.js'
+import { adsRouter } from './routes/ads.routes.js'
 import { aiRouter } from './routes/ai.routes.js'
 import { authRouter } from './routes/auth.routes.js'
 import { blogRouter } from './routes/blog.routes.js'
@@ -80,6 +81,7 @@ app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHe
 app.use('/api/tools', toolsRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/tool-likes', requireSupabase, toolLikesRouter)
+app.use('/api/ads', requireSupabase, adsRouter)
 app.use('/api/jobs', rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, jobsRouter)
 app.use('/api/drive', rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, driveRouter)
 app.use('/api/media', requireSupabase, mediaRouter)

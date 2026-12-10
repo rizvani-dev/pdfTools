@@ -22,12 +22,13 @@ adminRouter.use(requireAuth, requireAdmin)
 
 adminRouter.get('/', async (_req, res, next) => {
   try {
-    const [users, posts, comments] = await Promise.all([
+    const [users, posts, comments, ads] = await Promise.all([
       supabaseAdmin.from('profiles').select('id,email,role,display_name,avatar_url,bio,created_at').order('created_at', { ascending: false }).limit(1000),
       supabaseAdmin.from('blog_posts').select('id,title,slug,excerpt,content,status,published_at,created_at,thumbnail_url,tags').order('created_at', { ascending: false }).limit(500),
       supabaseAdmin.from('blog_comments').select('id,post_id,user_id,body,approved,created_at').order('created_at', { ascending: false }).limit(1000),
+      supabaseAdmin.from('homepage_ads').select('*').order('starts_at', { ascending: false }).limit(200),
     ])
-    for (const result of [users, posts, comments]) if (result.error) throw result.error
+    for (const result of [users, posts, comments, ads]) if (result.error) throw result.error
     const commentUserIds = [...new Set((comments.data || []).map(comment => comment.user_id))]
     let commentProfiles = []
     if (commentUserIds.length) {
@@ -43,6 +44,7 @@ adminRouter.get('/', async (_req, res, next) => {
         const author = commentAuthors.get(comment.user_id)
         return { ...comment, author_name: author?.display_name || author?.email || 'Reader', avatar_url: normalizePublicMediaUrl(author?.avatar_url) }
       }),
+      ads: (ads.data || []).map(ad => ({ ...ad, image_url: normalizePublicMediaUrl(ad.image_url) })),
     })
   } catch (error) { return next(error) }
 })
@@ -116,6 +118,77 @@ adminRouter.post('/media', upload.single('image'), async (req, res, next) => {
     })
     if (error) throw error
     return res.status(201).json({ url: publicStorageUrl('blog-media', path), width: image.width, height: image.height, format: 'webp' })
+  } catch (error) { return next(error) }
+})
+
+const adSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().min(1).max(500),
+  image_url: z.string().url().max(1200).refine(value => /^https?:\/\//i.test(value), 'Choose a valid ad image.'),
+  image_path: z.string().regex(/^ads\/[0-9a-f-]{36}\/[a-z0-9-]+\.webp$/i, 'Upload the advertisement image again.'),
+  affiliate_url: z.string().url().max(1200).refine(value => /^https:\/\//i.test(value), 'Affiliate links must use HTTPS.'),
+  starts_at: z.iso.datetime({ offset: true }),
+  ends_at: z.iso.datetime({ offset: true }),
+}).superRefine((value, context) => {
+  if (Date.parse(value.ends_at) <= Date.parse(value.starts_at)) {
+    context.addIssue({ code: 'custom', path: ['ends_at'], message: 'The end date must be after the start date.' })
+  }
+})
+
+async function removeAdImage(path) {
+  if (!path || !path.startsWith('ads/')) return
+  const { error } = await supabaseAdmin.storage.from('blog-media').remove([path])
+  if (error) console.warn('[admin] could not remove old ad image', error.message)
+}
+
+adminRouter.post('/ads/media', upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Choose an image up to 8 MB.' })
+    let image
+    try { image = await optimizeBlogImage(req.file.buffer, 1400) }
+    catch { return res.status(400).json({ error: 'This image could not be decoded. Choose a valid JPG, PNG, or WebP image.' }) }
+    const path = `ads/${req.user.id}/${randomUUID()}.webp`
+    const { error } = await supabaseAdmin.storage.from('blog-media').upload(path, image.bytes, { contentType: 'image/webp', upsert: false })
+    if (error) throw error
+    return res.status(201).json({ image_url: publicStorageUrl('blog-media', path), image_path: path, width: image.width, height: image.height })
+  } catch (error) { return next(error) }
+})
+
+adminRouter.post('/ads', async (req, res, next) => {
+  try {
+    const parsed = adSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check the advertisement details.' })
+    const { data, error } = await supabaseAdmin.from('homepage_ads').insert({ ...parsed.data, created_by: req.user.id })
+      .select('*').single()
+    if (error) throw error
+    return res.status(201).json({ ad: { ...data, image_url: normalizePublicMediaUrl(data.image_url) } })
+  } catch (error) { return next(error) }
+})
+
+adminRouter.put('/ads/:id', async (req, res, next) => {
+  try {
+    const parsed = adSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check the advertisement details.' })
+    const { data: previous, error: readError } = await supabaseAdmin.from('homepage_ads').select('image_path').eq('id', req.params.id).maybeSingle()
+    if (readError) throw readError
+    if (!previous) return res.status(404).json({ error: 'Advertisement not found.' })
+    const { data, error } = await supabaseAdmin.from('homepage_ads').update({ ...parsed.data, updated_at: new Date().toISOString() })
+      .eq('id', req.params.id).select('*').single()
+    if (error) throw error
+    if (previous.image_path !== data.image_path) await removeAdImage(previous.image_path)
+    return res.json({ ad: { ...data, image_url: normalizePublicMediaUrl(data.image_url) } })
+  } catch (error) { return next(error) }
+})
+
+adminRouter.delete('/ads/:id', async (req, res, next) => {
+  try {
+    const { data: ad, error: readError } = await supabaseAdmin.from('homepage_ads').select('image_path').eq('id', req.params.id).maybeSingle()
+    if (readError) throw readError
+    if (!ad) return res.status(404).json({ error: 'Advertisement not found.' })
+    const { error } = await supabaseAdmin.from('homepage_ads').delete().eq('id', req.params.id)
+    if (error) throw error
+    await removeAdImage(ad.image_path)
+    return res.status(204).end()
   } catch (error) { return next(error) }
 })
 
