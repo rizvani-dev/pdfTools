@@ -25,6 +25,7 @@ import { errorHandler } from './middleware/validation.js'
 import { requireSupabase } from './lib/supabase.js'
 import { getAllowedOrigins } from './lib/origins.js'
 import { driveRouter } from './routes/drive.routes.js'
+import { qrRouter } from './routes/qr.routes.js'
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
 
@@ -89,6 +90,7 @@ app.use('/api/profile', requireSupabase, publicProfileRouter)
 app.use('/api/profile', requireSupabase, profileRouter)
 app.use('/api/social', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, socialRouter)
 app.use('/api/share', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }), requireSupabase, shareRouter)
+app.use('/api/qr', requireSupabase, qrRouter)
 app.use('/api/blog', requireSupabase, blogRouter)
 app.use('/api/admin', requireSupabase, adminRouter)
 app.use('/api/*path', (_req, res) => res.status(404).json({ error: 'API endpoint not found.' }))
