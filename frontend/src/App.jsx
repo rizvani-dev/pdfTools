@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Analytics } from '@vercel/analytics/react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download, Share2, Eye, UserRound, CalendarDays, Instagram, Facebook, Linkedin, Youtube, Globe, Twitter, Settings, Bell, Volume2, VolumeX } from 'lucide-react'
+import { ArrowDown, ArrowRight, Check, ChevronDown, Clock3, FileImage, FilePlus2, Files, FileText, Github, LoaderCircle, LockKeyhole, Menu, RotateCw, Search, ShieldCheck, Sparkles, Upload, X, Plus, Trash2, Pencil, Users, BookOpen, Image as ImageIcon, Heart, MessageCircle, Send, House, LayoutGrid, FolderClock, LogOut, Bold, Italic, Heading2, Heading3, List, ListOrdered, Quote, Link2, AlignLeft, Highlighter, RemoveFormatting, BrainCircuit, Download, Share2, Eye, UserRound, CalendarDays, Instagram, Facebook, Linkedin, Youtube, Globe, Twitter, Settings, Bell, Volume2, VolumeX, QrCode } from 'lucide-react'
 import { MAX_FILE_BYTES, MAX_FILES } from './lib/limits.js'
 import { api, connectRealtime, getAuthSession, processPdfOnServer, setAuthSession } from './lib/api.js'
 import { ProfileAvatar } from './components/ProfileAvatar.jsx'
@@ -13,6 +13,7 @@ const AiPdfPage = lazy(() => import('./AiPdfPage.jsx'))
 import DOMPurify from 'dompurify'
 import toast, { Toaster } from 'react-hot-toast'
 import { BrandedDialogProvider, useBrandedDialog } from './components/BrandedDialog.jsx'
+const QrStudio = lazy(() => import('./components/QrStudio.jsx'))
 
 const extraToolVisuals = {
   'compress-pdf': [RotateCw, 'orange'], 'pdf-to-jpg': [FileImage, 'blue'], 'pdf-to-png': [ImageIcon, 'green'],
@@ -87,11 +88,13 @@ function useToolLikes() {
 
 function AppShell() {
   const location = useLocation()
+  const navigate = useNavigate()
   const [session, setSession] = useState(() => {
     const stored = getAuthSession()
     return stored?.access_token ? { user: stored.user || null } : null
   })
   const [mobileMenu, setMobileMenu] = useState(false)
+  const [qrStudioOpen, setQrStudioOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState(null)
   const [socket, setSocket] = useState(null)
   const [notifications, setNotifications] = useState([])
@@ -161,7 +164,7 @@ function AppShell() {
     <header className="topbar"><div className="topbar-inner">
       <Link className="brand" to="/" aria-label="Toolify home"><span className="brand-mark"><FileText size={21}/></span><span>toolify<span className="brand-dot">.</span></span></Link>
       <nav className={`main-nav ${mobileMenu ? 'open' : ''}`} aria-label="Main navigation">
-        <NavLink to="/" end onClick={()=>setMobileMenu(false)}><House size={16}/><span>Home</span></NavLink><NavLink to="/all-tools" onClick={()=>setMobileMenu(false)}><LayoutGrid size={16}/><span>Tools</span></NavLink><NavLink to="/ai-pdf" onClick={()=>setMobileMenu(false)}><BrainCircuit size={16}/><span>AI PDF</span></NavLink><NavLink to="/people" onClick={()=>setMobileMenu(false)}><Users size={16}/><span>People</span></NavLink>
+        <NavLink to="/" end onClick={()=>setMobileMenu(false)}><House size={16}/><span>Home</span></NavLink><NavLink to="/all-tools" onClick={()=>setMobileMenu(false)}><LayoutGrid size={16}/><span>Tools</span></NavLink><button type="button" className="nav-action" onClick={()=>{setMobileMenu(false);setQrStudioOpen(true)}}><QrCode size={16}/><span>QR Studio</span></button><NavLink to="/ai-pdf" onClick={()=>setMobileMenu(false)}><BrainCircuit size={16}/><span>AI PDF</span></NavLink><NavLink to="/people" onClick={()=>setMobileMenu(false)}><Users size={16}/><span>People</span></NavLink>
       </nav>
       <div className="header-actions">{installPrompt&&<button className="button button-small button-outline pwa-install" onClick={installApp}><Download size={14}/> Install</button>}{session&&<div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" onClick={()=>setNotificationOpen(value=>!value)}><Bell size={18}/>{notifications.some(item=>!item.read_at)&&<i/>}</button>{notificationOpen&&<div className="notification-popover"><div className="notification-popover-head"><b>Notifications</b><button onClick={()=>{api.social.markRead({all:true});setNotifications(items=>items.map(item=>({...item,read_at:item.read_at||new Date().toISOString()})))}} disabled={!notifications.some(item=>!item.read_at)}>Mark all read</button><button onClick={async()=>{try{await api.social.clearNotifications();setNotifications([])}catch{toast.error("Could not clear notifications.")}}} disabled={!notifications.length}>Clear all</button><button aria-label={soundOn?'Mute notifications':'Enable notification sound'} title={soundOn?'Mute sound':'Enable sound'} onClick={()=>{const next=!soundOn;if(next&&window.AudioContext){soundContextRef.current=new AudioContext();soundContextRef.current.resume().catch(()=>{})}setSoundOn(next);try{localStorage.setItem('toolify.notice-sound',next?'on':'off')}catch{}}}>{soundOn?<Volume2 size={15}/>:<VolumeX size={15}/>}</button></div>{notifications.length?notifications.slice(0,12).map(item=><Link to={item.href||'/people'} key={item.id} className={'notification-item'+(!item.read_at?' unread':'')} onClick={()=>{setNotificationOpen(false);if(!item.read_at){api.social.markRead({id:item.id});setNotifications(current=>current.map(value=>value.id===item.id?{...value,read_at:new Date().toISOString()}:value))}}}><b>{item.title}</b><span>{item.body}</span><small>{new Date(item.created_at).toLocaleString()}</small></Link>):<p className="notification-empty">You’re all caught up.</p>}<Link to="/notifications" className="notification-view-all" onClick={()=>setNotificationOpen(false)}>View all notifications</Link></div>}</div>}{session ? <><Link className="account-link" to="/dashboard">My files</Link><Link className="account-link" to="/profile"><ProfileAvatar user={session.user} size={34}/></Link></> : <Link className="button button-small button-outline" to="/login">Sign in</Link>}<button className="menu-toggle" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={()=>setMobileMenu(!mobileMenu)}>{mobileMenu?<X/>:<Menu/>}</button></div>
     </div></header>
@@ -177,6 +180,7 @@ function AppShell() {
     </Routes></Suspense></main>
     <MobileNavigation session={session}/>
     <SponsorPopup/>
+    <Suspense fallback={null}>{qrStudioOpen&&<QrStudio open={qrStudioOpen} onClose={()=>setQrStudioOpen(false)} session={session} onSignIn={()=>{setQrStudioOpen(false);navigate('/login',{state:{from:location.pathname}})}}/>}</Suspense>
     <Footer/>
     <Analytics/>
   </div>

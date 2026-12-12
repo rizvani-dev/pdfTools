@@ -297,6 +297,17 @@ export const api = {
       return activeAdsRequest
     },
   },
+  qr: {
+    uploadImage: async file => {
+      const body = new FormData()
+      body.append('image', file)
+      return (await client.post('/qr/images', body)).data
+    },
+    discardImage: image_path => client.delete('/qr/images', { data: { image_path } }),
+    createTracked: async code => (await client.post('/qr/tracked', code)).data.code,
+    listMine: async () => (await client.get('/qr/mine')).data.codes,
+    delete: id => client.delete(`/qr/${encodeURIComponent(id)}`),
+  },
   admin: {
     load: async () => (await client.get('/admin')).data,
     createPost: async post => (await client.post('/admin/posts', post)).data.post,

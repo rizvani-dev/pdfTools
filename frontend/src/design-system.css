@@ -22,6 +22,9 @@
 }
 body{font-family:Outfit,sans-serif;color:var(--ink);background:#f7f9fc}
 button,input,select,textarea{font:inherit}
+.nav-action{display:inline-flex;align-items:center;gap:7px;padding:7px 0;border:0;background:transparent;color:#6b788a;font-size:13px;font-weight:600;cursor:pointer;transition:color .15s}
+.nav-action:hover{color:#277ce0}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid color-mix(in srgb,var(--brand) 35%,transparent);outline-offset:3px}
 ::selection{color:#143b68;background:#d7eaff}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+@media(max-width:680px){.nav-action{width:100%;padding:12px 3px;border-bottom:1px solid #f0f3f6;text-align:left}.nav-action>svg{width:16px;height:16px}}
