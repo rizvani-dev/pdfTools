@@ -1,0 +1,27 @@
+/* Shared Toolify visual tokens and defaults. Component styles can build on these. */
+:root{
+  font-family:Outfit,sans-serif;
+  font-synthesis:none;
+  text-rendering:optimizeLegibility;
+  --brand:#287ce0;
+  --brand-hover:#1765c5;
+  --brand-soft:#eaf3ff;
+  --accent:#42b99d;
+  --ink:#172638;
+  --ink-soft:#344a61;
+  --muted:#738398;
+  --line:#e4eaf1;
+  --surface:#fff;
+  --surface-soft:#f6f9fc;
+  --surface-blue:#f1f7ff;
+  --shadow-card:0 10px 30px rgba(35,59,88,.07);
+  --shadow-float:0 20px 60px rgba(24,53,84,.14);
+  --radius-control:10px;
+  --radius-card:16px;
+  --radius-panel:22px;
+}
+body{font-family:Outfit,sans-serif;color:var(--ink);background:#f7f9fc}
+button,input,select,textarea{font:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid color-mix(in srgb,var(--brand) 35%,transparent);outline-offset:3px}
+::selection{color:#143b68;background:#d7eaff}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
