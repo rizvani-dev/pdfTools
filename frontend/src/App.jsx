@@ -12,6 +12,7 @@ const NotificationsPage = lazy(() => import('./components/NotificationsPage.jsx'
 const AiPdfPage = lazy(() => import('./AiPdfPage.jsx'))
 import DOMPurify from 'dompurify'
 import toast, { Toaster } from 'react-hot-toast'
+import { BrandedDialogProvider, useBrandedDialog } from './components/BrandedDialog.jsx'
 
 const extraToolVisuals = {
   'compress-pdf': [RotateCw, 'orange'], 'pdf-to-jpg': [FileImage, 'blue'], 'pdf-to-png': [ImageIcon, 'green'],
@@ -51,7 +52,8 @@ function getLikeVisitorId() {
 }
 
 function useToolLikes() {
-  const [likes, setLikes] = useState({})
+  const [likes, setLikes] = useState(() => { try { return JSON.parse(localStorage.getItem('toolify.tool-likes.summary.v1') || '{}') } catch { return {} } })
+  const [likesReady,setLikesReady]=useState(()=>{try{return Boolean(localStorage.getItem('toolify.tool-likes.summary.v1'))}catch{return false}})
   const [visitorId, setVisitorId] = useState('')
   const [message, setMessage] = useState('')
   const pending = useRef(new Set())
@@ -59,8 +61,8 @@ function useToolLikes() {
     const id = getLikeVisitorId()
     setVisitorId(id)
     api.toolLikes.list(supported.map(tool => tool.slug), id)
-      .then(items => setLikes(items))
-      .catch(() => setMessage('Tool likes could not be loaded right now.'))
+      .then(items => { setLikes(items); setLikesReady(true); try { localStorage.setItem('toolify.tool-likes.summary.v1', JSON.stringify(items)) } catch {} })
+      .catch(() => { setLikesReady(true); setMessage('Tool likes could not be loaded right now.') })
   }, [])
   async function toggleLike(slug) {
     if (!visitorId || pending.current.has(slug)) return
@@ -68,22 +70,22 @@ function useToolLikes() {
     const liked = !current.liked
     const optimistic = { count: Math.max(0, current.count + (liked ? 1 : -1)), liked, pending: true }
     pending.current.add(slug)
-    setLikes(previous => ({ ...previous, [slug]: optimistic }))
+    setLikes(previous => { const next={ ...previous, [slug]: optimistic }; try { localStorage.setItem('toolify.tool-likes.summary.v1', JSON.stringify(next)) } catch {}; return next })
     try {
       const saved = await api.toolLikes.toggle(slug, visitorId, liked)
-      setLikes(previous => ({ ...previous, [slug]: { ...saved, pending: false } }))
+      setLikes(previous => { const next={ ...previous, [slug]: { ...saved, pending: false } }; try { localStorage.setItem('toolify.tool-likes.summary.v1', JSON.stringify(next)) } catch {}; return next })
       setMessage('')
     } catch {
-      setLikes(previous => ({ ...previous, [slug]: current }))
+      setLikes(previous => { const next={ ...previous, [slug]: current }; try { localStorage.setItem('toolify.tool-likes.summary.v1', JSON.stringify(next)) } catch {}; return next })
       setMessage('That like could not be saved. Please try again.')
     } finally {
       pending.current.delete(slug)
     }
   }
-  return { likes, toggleLike, message }
+  return { likes, toggleLike, message, likesReady }
 }
 
-function App() {
+function AppShell() {
   const location = useLocation()
   const [session, setSession] = useState(() => {
     const stored = getAuthSession()
@@ -174,10 +176,13 @@ function App() {
       <Route path="*" element={<InfoPage title="Page not found" text="That page isn’t here. Browse the available tools to find what you need."/>}/>
     </Routes></Suspense></main>
     <MobileNavigation session={session}/>
+    <SponsorPopup/>
     <Footer/>
     <Analytics/>
   </div>
 }
+
+export default function App(){return <BrandedDialogProvider><AppShell/></BrandedDialogProvider>}
 
 function MobileNavigation({session}) {
   const items = [
@@ -234,7 +239,7 @@ function usePageMeta({title,description,path,indexable=true}) {
 
 function Home() {
   const [query,setQuery]=useState('')
-  const {likes,toggleLike,message:likesMessage}=useToolLikes()
+  const {likes,toggleLike,message:likesMessage,likesReady}=useToolLikes()
   const [recentPosts,setRecentPosts]=useState(()=>typeof window==='undefined'?(globalThis.__TOOLIFY_PRERENDER_DATA__?.posts||[]).slice(0,6):[])
   useEffect(()=>{api.blog.list().then(posts=>setRecentPosts(posts.slice(0,6))).catch(()=>setRecentPosts([]))},[])
   const matches=useMemo(()=>supported.filter(t=>(t.name+' '+t.description).toLowerCase().includes(query.toLowerCase())),[query])
@@ -247,7 +252,7 @@ function Home() {
     <HomeAdsWidget/>
     <section className="tools-section section-wrap" id="tools"><div className="section-heading"><div><div className="section-kicker">THE TOOLKIT</div><h2>{query?`Tools for “${query}”`:'Everything you need.'}</h2><p>Good tools, thoughtfully made, for your everyday PDF tasks.</p></div></div>
       {likesMessage&&<p className="tool-likes-message" role="status">{likesMessage}</p>}
-      {homeTools.length?<div className="tool-grid">{homeTools.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]} onLike={toggleLike}/>)}</div>:<div className="empty-state"><Search/><h3>No tools found</h3><p>Try a different search.</p></div>}
+      {homeTools.length?<div className="tool-grid">{homeTools.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]||(likesReady?{count:0,liked:false}:null)} onLike={toggleLike}/>)}</div>:<div className="empty-state"><Search/><h3>No tools found</h3><p>Try a different search.</p></div>}
       {matches.length>6&&<div className="view-more-tools"><Link className="button button-primary" to="/all-tools">View more tools <ArrowRight size={17}/></Link></div>}
     </section>
     <section className="ai-promo"><div className="ai-promo-inner"><span className="ai-promo-icon"><BrainCircuit size={27}/></span><div><div className="section-kicker">MEET YOUR PDF STUDY BUDDY</div><h2>Understand a long PDF in less time.</h2><p>Get a summary, plain-language explanation, study quiz, or answers grounded in your document.</p></div><Link className="button button-primary" to="/ai-pdf">Try the AI assistant <ArrowRight size={16}/></Link></div></section>
@@ -275,7 +280,28 @@ function HomeAdsWidget(){
   </section>
 }
 
-function ToolCard({tool,index=0,likes={count:0,liked:false},onLike=()=>{}}) {
+function SponsorPopup(){
+  const location=useLocation()
+  const [ads,setAds]=useState([])
+  const [visible,setVisible]=useState(false)
+  const [index,setIndex]=useState(0)
+  const eligible=location.pathname==='/'||supported.some(tool=>location.pathname===`/${tool.slug}`)||location.pathname.startsWith('/tool/')
+  useEffect(()=>{let active=true;if(!eligible){setVisible(false);return()=>{active=false}}api.ads.active().then(items=>{if(active)setAds(items||[])}).catch(()=>{});return()=>{active=false}},[eligible])
+  useEffect(()=>{
+    if(!eligible||!ads.length)return
+    let dismissed=false
+    try{dismissed=sessionStorage.getItem(`toolify.sponsor.dismissed:${location.pathname}`)==='1'}catch{}
+    if(dismissed)return
+    const timer=window.setTimeout(()=>setVisible(true),18000)
+    return()=>window.clearTimeout(timer)
+  },[eligible,ads.length,location.pathname])
+  if(!visible||!ads.length)return null
+  const ad=ads[index%ads.length]
+  function dismiss(){setVisible(false);try{sessionStorage.setItem(`toolify.sponsor.dismissed:${location.pathname}`,'1')}catch{}}
+  return <aside className="sponsor-popup" aria-label="Sponsored offer"><button className="sponsor-popup-close" type="button" onClick={dismiss} aria-label="Close sponsored offer"><X size={16}/></button><div className="sponsor-popup-label"><Sparkles size={12}/> Sponsored</div><img src={ad.image_url} alt="" loading="lazy" decoding="async"/><div className="sponsor-popup-copy"><b>{ad.title}</b><p>{ad.description}</p><a href={ad.affiliate_url} target="_blank" rel="sponsored noopener noreferrer">Explore offer <ArrowRight size={13}/></a></div>{ads.length>1&&<button className="sponsor-popup-next" type="button" onClick={()=>setIndex(value=>(value+1)%ads.length)} aria-label="Next sponsored offer">Next</button>}</aside>
+}
+
+function ToolCard({tool,index=0,likes=null,onLike=()=>{}}) {
   const Icon=tool.icon
   const destination=tool.available===false?'/all-tools':`/${tool.slug}`
   return <article className="tool-card" style={{'--card-delay':`${Math.min(index,8)*45}ms`}}>
@@ -284,16 +310,16 @@ function ToolCard({tool,index=0,likes={count:0,liked:false},onLike=()=>{}}) {
       <span className="tool-card-copy"><b>{tool.name}</b><small>{tool.description}</small></span>
       <ArrowRight className="card-arrow" size={17}/>{tool.available===false&&<span className="coming-soon">Soon</span>}
     </Link>
-    <div className="tool-like-wrap"><button className={`tool-like${likes.liked?' liked':''}`} type="button" aria-label={`${likes.liked?'Unlike':'Like'} ${tool.name}`} aria-pressed={Boolean(likes.liked)} title={`${likes.liked?'Unlike':'Like'} ${tool.name}`} onClick={()=>onLike(tool.slug)} disabled={likes.pending}><Heart size={17} fill={likes.liked?'currentColor':'none'}/></button><span className="tool-like-count" aria-label={`${likes.count||0} likes`}>{formatCount(likes.count||0)}</span></div>
+    <div className="tool-like-wrap"><button className={`tool-like${likes?.liked?' liked':''}`} type="button" aria-label={`${likes?.liked?'Unlike':'Like'} ${tool.name}`} aria-pressed={Boolean(likes?.liked)} title={`${likes?.liked?'Unlike':'Like'} ${tool.name}`} onClick={()=>onLike(tool.slug)} disabled={likes?.pending}><Heart size={17} fill={likes?.liked?'currentColor':'none'}/></button>{likes?<span className="tool-like-count" aria-label={`${likes.count||0} likes`}>{formatCount(likes.count||0)}</span>:<span className="tool-like-loading" aria-label="Loading likes"/>}</div>
   </article>
 }
 
 function ToolDirectory() {
   const [search,setSearch]=useState(''); const [filter,setFilter]=useState('All'); const categories=['All',...new Set(tools.map(t=>t.category))]
-  const {likes,toggleLike,message:likesMessage}=useToolLikes()
+  const {likes,toggleLike,message:likesMessage,likesReady}=useToolLikes()
   const shown=tools.filter(t=>(filter==='All'||t.category===filter)&&(t.name+' '+t.description).toLowerCase().includes(search.toLowerCase()))
   usePageMeta({title:'All Free PDF Tools — Toolify',description:'Browse free online PDF tools to merge, split, rotate, and convert your documents.',path:'/all-tools'})
-  return <div className="page-wrap directory-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>All tools</div><div className="page-heading"><div className="section-kicker">YOUR PDF TOOLBOX</div><h1>All the tools, <span>in one place.</span></h1><p>Find the right tool for your next little PDF task.</p></div><label className="directory-search"><Search/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search tools" aria-label="Search all PDF tools"/></label><div className="filter-row">{categories.map(c=><button className={filter===c?'filter-chip active':'filter-chip'} key={c} onClick={()=>setFilter(c)}>{c}</button>)}</div>{likesMessage&&<p className="tool-likes-message" role="status">{likesMessage}</p>}<div className="tool-grid directory-grid">{shown.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]} onLike={toggleLike}/>)}</div><div className="available-note"><span className="availability-dot"/> {supported.length} tools ready to use <span>·</span> More on the way</div></div>
+  return <div className="page-wrap directory-page"><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>All tools</div><div className="page-heading"><div className="section-kicker">YOUR PDF TOOLBOX</div><h1>All the tools, <span>in one place.</span></h1><p>Find the right tool for your next little PDF task.</p></div><label className="directory-search"><Search/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search tools" aria-label="Search all PDF tools"/></label><div className="filter-row">{categories.map(c=><button className={filter===c?'filter-chip active':'filter-chip'} key={c} onClick={()=>setFilter(c)}>{c}</button>)}</div>{likesMessage&&<p className="tool-likes-message" role="status">{likesMessage}</p>}<div className="tool-grid directory-grid">{shown.map((t,i)=><ToolCard key={t.slug} tool={t} index={i} likes={likes[t.slug]||(likesReady?{count:0,liked:false}:null)} onLike={toggleLike}/>)}</div><div className="available-note"><span className="availability-dot"/> {supported.length} tools ready to use <span>·</span> More on the way</div></div>
 }
 
 function ToolPage({session}) {
@@ -375,7 +401,14 @@ function ToolWorkspace({tool,session}) {
       {result&&session&&<div className="save-row">{saved?<span className="saved-label"><Check size={16}/> Saved privately to your account</span>:<button className="button button-outline" onClick={saveResult} disabled={busy}>{busy?<LoaderCircle className="spin"/>:<LockKeyhole size={15}/>} {busy?`Saving${saveProgress!==null?` ${saveProgress}%`:''}…`:'Save to my files'}</button>}<small>{busy&&saveProgress===100?'Finishing private storage…':'Private storage. Each account can save up to 100 MB.'}</small></div>}
       {result&&!session&&<p className="save-prompt"><Link to="/login">Sign in</Link> if you’d like to save this output privately. Saved outputs remain until you delete them, within your 100 MB account limit.</p>}
       <div className="privacy-callout"><LockKeyhole size={16}/><span>{privacyNote}</span></div>
-    </div></div><aside className="workspace-aside"><div className="aside-card"><div className="section-kicker">A QUICK NOTE</div><h3>Simple. Private. Yours.</h3><p>{privacyNote}</p><div className="aside-divider"/><div className="aside-stat"><ShieldCheck size={18}/><span><b>Secure processing</b><small>Encrypted transfer to API</small></span></div><div className="aside-stat"><Clock3 size={18}/><span><b>50 MB per file</b><small>Up to {MAX_FILES} files in a batch</small></span></div></div><div className="aside-help"><b>Need a different tool?</b><Link to="/all-tools">Browse all tools <ArrowRight size={14}/></Link></div></aside></div><ToolGuide tool={tool} multiple={multiple} imageMode={imageMode}/></div>
+    </div></div><aside className="workspace-aside"><div className="aside-card"><div className="section-kicker">A QUICK NOTE</div><h3>Simple. Private. Yours.</h3><p>{privacyNote}</p><div className="aside-divider"/><div className="aside-stat"><ShieldCheck size={18}/><span><b>Secure processing</b><small>Encrypted transfer to API</small></span></div><div className="aside-stat"><Clock3 size={18}/><span><b>50 MB per file</b><small>Up to {MAX_FILES} files in a batch</small></span></div></div><div className="aside-help"><b>Need a different tool?</b><Link to="/all-tools">Browse all tools <ArrowRight size={14}/></Link></div><SponsorInlineCard/></aside></div><ToolGuide tool={tool} multiple={multiple} imageMode={imageMode}/></div>
+}
+
+function SponsorInlineCard(){
+  const [ad,setAd]=useState(null)
+  useEffect(()=>{let active=true;api.ads.active().then(items=>{if(active&&items?.length)setAd(items[0])}).catch(()=>{});return()=>{active=false}},[])
+  if(!ad)return null
+  return <article className="sponsor-inline"><div><Sparkles size={13}/> Sponsored</div><img src={ad.image_url} alt="" loading="lazy" decoding="async"/><b>{ad.title}</b><p>{ad.description}</p><a href={ad.affiliate_url} target="_blank" rel="sponsored noopener noreferrer">Explore offer <ArrowRight size={13}/></a></article>
 }
 
 function ToolGuide({tool,multiple,imageMode}) {
@@ -578,6 +611,7 @@ function PublicProfilePage({session}){
   const [error,setError]=useState('')
   const [likeBusy,setLikeBusy]=useState(false)
   const navigate=useNavigate()
+  const {prompt}=useBrandedDialog()
   useEffect(()=>{let active=true;setProfile(null);setError('');api.profile.public(username).then(value=>{if(active)setProfile(value)}).catch(()=>{if(active)setError('This profile could not be found.')});return()=>{active=false}},[username])
   usePageMeta({title:profile?profile.display_name+' (@'+profile.username+') - Toolify':'Toolify profile',description:profile?.bio||'Public Toolify profile.',path:'/u/'+username})
   async function toggleProfileLike(){
@@ -589,7 +623,7 @@ function PublicProfilePage({session}){
     catch(requestError){setProfile(current=>({...current,liked:!liked,likes:Math.max(0,(current.likes||0)+(liked?-1:1))}));toast.error(requestError.response?.data?.error||'Could not update this like.')}
     finally{setLikeBusy(false)}
   }
-  async function requestProfileFile(){if(!session){navigate('/login',{state:{from:'/u/'+username}});return}const message=window.prompt(`What file would you like to request from @${username}?`,'');if(message===null)return;try{await api.social.requestFile(username,message);toast.success('File request sent.')}catch(error){toast.error(error.response?.data?.error||'Could not send the file request.')}}
+  async function requestProfileFile(){if(!session){navigate('/login',{state:{from:'/u/'+username}});return}const message=await prompt(`Request a file from @${username}`,'','Tell them which file you need.');if(message===null)return;try{await api.social.requestFile(username,message);toast.success('File request sent.')}catch(error){toast.error(error.response?.data?.error||'Could not send the file request.')}}
   const socialItems=profile?[
     ['website',Globe,'Website'],['instagram',Instagram,'Instagram'],['facebook',Facebook,'Facebook'],['x',Twitter,'X'],['linkedin',Linkedin,'LinkedIn'],['github',Github,'GitHub'],['youtube',Youtube,'YouTube'],
   ].filter(([key])=>profile.social_links?.[key]):[]
@@ -649,6 +683,7 @@ function ProfileSettings({session,onSignOut,onProfileChange}){
   return <div className="page-wrap account-page"><PageMeta title="Profile Settings — Toolify" description="Manage your Toolify account and profile." path="/profile" indexable={false}/><div className="breadcrumb"><Link to="/">Home</Link><span>/</span>Profile settings</div><section className="admin-panel profile-settings"><button className="icon-button profile-close" aria-label="Close profile settings" title="Close" onClick={()=>navigate('/')}><X size={18}/></button><div className="admin-panel-head"><div><div className="section-kicker">YOUR ACCOUNT</div><h2>Profile settings</h2><p>{session.user.email}</p></div><div className="profile-settings-actions"><Link className="button button-outline button-small" to={"/u/"+form.username}><Eye size={15}/> View profile</Link><button className="button button-outline button-small" type="button" onClick={()=>setEditing(true)} hidden={editing}>Edit profile</button><button className="icon-button" type="button" title="Account settings" aria-label="Account settings" onClick={()=>setPasswordOpen(true)}><Settings size={17}/></button></div></div><form className="admin-form profile-edit-form" role={editing?"dialog":undefined} aria-modal={editing||undefined} aria-label="Edit your public profile" onSubmit={save}><fieldset className="profile-fields" disabled={!editing}><label className="field-label">Display name<input className="text-input" maxLength={80} value={form.display_name} onChange={event=>setForm({...form,display_name:event.target.value})}/></label><label className="field-label">Username<input className="text-input" required minLength={3} maxLength={30} pattern="[A-Za-z0-9_]+" value={form.username} onChange={event=>setForm({...form,username:event.target.value.toLowerCase()})}/><small>Public profile: <Link to={"/u/"+form.username}>{window.location.host}/u/{form.username||"username"}</Link><button type="button" className="profile-copy-link" onClick={()=>copyToClipboard(window.location.origin+"/u/"+form.username,"Profile link copied")}>Copy profile link</button></small></label><label className="field-label">Profile photo <span className="upload-control"><ImageIcon size={17}/><span>Choose image</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>uploadAvatar(event.target.files?.[0])}/></span>{form.avatar_url&&<img className="profile-preview" src={form.avatar_url} alt="Profile preview"/>}</label><div className="profile-social-fields"><h3>Social links</h3><p>Share the public profiles you want people to find.</p>{[['website','Website'],['instagram','Instagram'],['facebook','Facebook'],['x','X'],['linkedin','LinkedIn'],['github','GitHub'],['youtube','YouTube']].map(([key,label])=><label className="field-label" key={key}>{label}<input className="text-input" type="url" maxLength={300} placeholder="https://" value={form.social_links?.[key]||""} onChange={event=>setForm({...form,social_links:{...form.social_links,[key]:event.target.value}})}/></label>)}</div><label className="field-label">Bio<textarea className="text-input" rows="4" maxLength={500} value={form.bio} onChange={event=>setForm({...form,bio:event.target.value})}/></label>{error&&<div className="alert alert-error">{error}</div>}{notice&&<div className="alert alert-success">{notice}</div>}<button className="button button-outline" type="button" onClick={()=>{setForm(savedForm);setEditing(false)}} hidden={!editing}>Cancel</button><button className="button button-primary" disabled={busy||!editing} hidden={!editing}>{busy?'Saving…':'Save changes'}</button></fieldset></form><DriveSettings/><section className="profile-likes-panel"><div><h3><Heart size={17}/> Profile likes</h3><p>People who liked your public profile.</p></div>{profileLikes.length?<div className="profile-likers">{profileLikes.map(person=><Link className="profile-liker" to={"/u/"+person.username} key={person.username}><ProfileAvatar user={person} size={38}/><span><b>{person.display_name||person.username}</b><small>@{person.username}</small></span></Link>)}</div>:<p className="profile-likes-empty">No profile likes yet.</p>}</section><form className="admin-form password-settings password-dialog" onSubmit={changePassword} hidden={!passwordOpen} role="dialog" aria-modal="true" aria-label="Change password"><div><h3>Change password</h3><p>Enter your current password to continue. Use account recovery if you forgot it.</p></div><label className="field-label">Current password<input className="text-input" type="password" autoComplete="current-password" required value={currentPassword} onChange={event=>setCurrentPassword(event.target.value)}/></label><label className="field-label">New password<input className="text-input" type="password" minLength={8} maxLength={72} autoComplete="new-password" required value={newPassword} onChange={event=>setNewPassword(event.target.value)}/></label><label className="field-label">Confirm new password<input className="text-input" type="password" minLength={8} maxLength={72} autoComplete="new-password" required value={confirmPassword} onChange={event=>setConfirmPassword(event.target.value)}/></label>{passwordError&&<div className="alert alert-error">{passwordError}</div>}{passwordNotice&&<div className="alert alert-success">{passwordNotice}</div>}<div className="password-actions"><button className="button button-outline" type="button" onClick={()=>setPasswordOpen(false)}>Cancel</button><Link className="text-link" to="/forgot-password">Forgot current password?</Link><button className="button button-primary" disabled={passwordBusy}>{passwordBusy?'Updating password':'Update password'}</button></div></form><div className="profile-section-end"><span>Manage your account securely</span><button className="profile-logout" onClick={onSignOut}><LogOut size={15}/> Sign out</button></div></section></div>
 }
 function RichBlogEditor({value,onChange,onImage}){
+ const {prompt}=useBrandedDialog()
  const editor=useRef(null)
  const savedRange=useRef(null)
  const [selectedImageIndex,setSelectedImageIndex]=useState(-1)
@@ -670,8 +705,8 @@ function RichBlogEditor({value,onChange,onImage}){
    if(savedRange.current){const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(savedRange.current);savedRange.current=null}
  }
  function command(cmd,arg){restoreSelection();editor.current?.focus();if(cmd==='foreColor'||cmd==='hiliteColor')document.execCommand('styleWithCSS',false,true);document.execCommand(cmd,false,arg);commit()}
- function addLink(){
-   const url=window.prompt('Enter the link URL (https://...)')
+ async function addLink(){
+   const url=await prompt('Add a link','','Enter a secure https:// address.')
    if(!url)return
    command('createLink',url)
    const selection=window.getSelection()
@@ -768,6 +803,7 @@ function adScheduleStatus(ad){
 }
 
 function AdminAdsPanel({ads,onChange}){
+  const {confirm}=useBrandedDialog()
   const emptyForm=()=>({title:'',description:'',image_url:'',image_path:'',affiliate_url:'',starts_at:dateTimeLocalValue(Date.now()+5*60_000),ends_at:dateTimeLocalValue(Date.now()+24*60*60_000)})
   const [form,setForm]=useState(emptyForm)
   const [editing,setEditing]=useState('')
@@ -798,7 +834,7 @@ function AdminAdsPanel({ads,onChange}){
     finally{setBusy(false)}
   }
   async function remove(ad){
-    if(!window.confirm(`Delete the advertisement “${ad.title}”?`))return
+    if(!await confirm(`Delete the advertisement “${ad.title}”?`,'This advertisement will be removed immediately.'))return
     setBusy(true);setError('')
     try{await api.admin.deleteAd(ad.id);onChange(current=>current.filter(item=>item.id!==ad.id));if(editing===ad.id)startEdit(null);setNotice('Advertisement deleted.')}
     catch(requestError){setError(requestError.response?.data?.error||'Could not delete this advertisement.')}
@@ -823,6 +859,7 @@ function AdminAdsPanel({ads,onChange}){
 }
 
 function AdminDashboard({session}){
+  const {confirm}=useBrandedDialog()
   usePageMeta({title:'Administration — Toolify',description:'Manage Toolify accounts and published content.',path:'/admin',indexable:false})
   const [authorized,setAuthorized]=useState(false);const [loading,setLoading]=useState(true);const [tab,setTab]=useState('posts');const [users,setUsers]=useState([]);const [posts,setPosts]=useState([]);const [comments,setComments]=useState([]);const [ads,setAds]=useState([]);const [error,setError]=useState('');const [notice,setNotice]=useState('');const [saving,setSaving]=useState(false);const [editing,setEditing]=useState(null);const [form,setForm]=useState({title:'',slug:'',excerpt:'',content:'',thumbnail_url:'',tags:'',status:'draft'});const [editingUser,setEditingUser]=useState(null);const [userForm,setUserForm]=useState({display_name:'',bio:''});const [userSaving,setUserSaving]=useState(false)
   async function load(){
@@ -860,7 +897,7 @@ function AdminDashboard({session}){
     try{insert(await api.admin.uploadImage(file))}
     catch(requestError){setError(requestError.response?.data?.error||'Image upload failed.')}
   }  async function deletePost(id){
-    if(!window.confirm('Delete this blog post permanently?'))return
+    if(!await confirm('Delete this blog post permanently?','This action cannot be undone.'))return
     try{await api.admin.deletePost(id);setPosts(current=>current.filter(post=>post.id!==id));setNotice('Post deleted.')}
     catch(requestError){setError(requestError.response?.data?.error||'Could not delete this post.')}
   }  function startEditUser(user){
@@ -873,7 +910,7 @@ function AdminDashboard({session}){
     finally{setUserSaving(false)}
   }  async function deleteUser(user){
     if(user.id===session.user.id)return setError('You cannot delete the account you are currently using.')
-    if(!window.confirm(`Permanently delete ${user.email||'this account'} and its saved files? This cannot be undone.`))return
+    if(!await confirm(`Permanently delete ${user.email||'this account'} and its saved files?`,'This action cannot be undone.'))return
     setError('');setNotice('')
     try{await api.admin.deleteUser(user.id);setUsers(current=>current.filter(item=>item.id!==user.id));setComments(current=>current.filter(item=>item.user_id!==user.id));if(editingUser===user.id)setEditingUser(null);setNotice('Account and saved files deleted.')}
     catch(requestError){setError(requestError.response?.data?.error||'Could not delete this account.')}
@@ -887,6 +924,7 @@ function AdminDashboard({session}){
 }
 
 function Dashboard({session,socket}) {
+  const {prompt,confirm}=useBrandedDialog()
   const [jobs,setJobs]=useState([])
   const [shareUrls,setShareUrls]=useState({})
   const [shareBusy,setShareBusy]=useState({})
@@ -928,7 +966,7 @@ function Dashboard({session,socket}) {
     catch(requestError){setError(requestError.response?.data?.error||'Could not download this saved file.')}
     finally{setOpening('')}
   }
-  async function rename(job){const name=window.prompt('Rename file',job.output_name);if(!name||name.trim()===job.output_name)return;setRenaming(job.id);setError('');try{const updated=await api.jobs.rename(job.id,name.trim());setJobs(current=>current.map(item=>item.id===job.id?{...item,...updated}:item));toast.success('File renamed')}catch(requestError){setError(requestError.response?.data?.error||'Could not rename this file.')}finally{setRenaming('')}}
+  async function rename(job){const name=await prompt('Rename file',job.output_name,'Choose a new name for this saved file.');if(!name||name.trim()===job.output_name)return;setRenaming(job.id);setError('');try{const updated=await api.jobs.rename(job.id,name.trim());setJobs(current=>current.map(item=>item.id===job.id?{...item,...updated}:item));toast.success('File renamed')}catch(requestError){setError(requestError.response?.data?.error||'Could not rename this file.')}finally{setRenaming('')}}
   async function createShare(job){
     setError('');setShareBusy(current=>({...current,[job.id]:true}))
     try{const result=await api.jobs.createShare(job.id);setShareUrls(current=>({...current,[job.id]:result.url}));setJobs(current=>current.map(item=>item.id===job.id?{...item,share:result}:item));await copyToClipboard(result.url,'Share link copied')}
@@ -936,7 +974,7 @@ function Dashboard({session,socket}) {
     finally{setShareBusy(current=>({...current,[job.id]:false}))}
   }
   async function deleteShare(job){
-    if(!window.confirm('Remove this public share link? Anyone using the link will lose access.'))return
+    if(!await confirm('Remove this public share link?','Anyone using the link will lose access.'))return
     setShareBusy(current=>({...current,[job.id]:true}))
     try{await api.jobs.deleteShare(job.id);setShareUrls(current=>{const next={...current};delete next[job.id];return next});setJobs(current=>current.map(item=>item.id===job.id?{...item,share:null}:item));toast.success('Share link removed')}
     catch(requestError){setError(requestError.response?.data?.error||'Could not remove this share link.')}

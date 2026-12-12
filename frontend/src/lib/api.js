@@ -17,6 +17,7 @@ const client = axios.create({ baseURL, timeout: 120_000, headers: { Accept: 'app
 let refreshRequest
 let blogListCache
 let blogListCacheAt = 0
+let activeAdsRequest
 
 function refreshAuthSession(refreshToken) {
   if (!refreshRequest) {
@@ -291,7 +292,10 @@ export const api = {
     comment: async (postId, body) => (await client.post(`/blog/${encodeURIComponent(postId)}/comments`, { body })).data,
   },
   ads: {
-    active: async () => (await client.get('/ads')).data.ads,
+    active: async () => {
+      if (!activeAdsRequest) activeAdsRequest = cachedPublicGet('ads:active', async () => (await client.get('/ads')).data.ads).finally(() => { activeAdsRequest = undefined })
+      return activeAdsRequest
+    },
   },
   admin: {
     load: async () => (await client.get('/admin')).data,

@@ -4,6 +4,7 @@ import { Check, Clock3, FileText, Search, Trash2, Users, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { api } from '../lib/api.js'
 import { ProfileAvatar } from './ProfileAvatar.jsx'
+import { useBrandedDialog } from './BrandedDialog.jsx'
 import './PeoplePage.css'
 
 const accessOptions = [
@@ -17,6 +18,7 @@ function accessLabel(request) {
 }
 
 export default function PeoplePage({ session }) {
+  const {prompt,confirm}=useBrandedDialog()
   const [query, setQuery] = useState('')
   const [profiles, setProfiles] = useState([])
   const [busy, setBusy] = useState(false)
@@ -75,7 +77,7 @@ export default function PeoplePage({ session }) {
 
   async function requestFile(profile) {
     if (!session) { toast.error('Sign in to request a file.'); return }
-    const message = window.prompt(`What file would you like to request from @${profile.username}?`, '')
+    const message = await prompt(`Request a file from @${profile.username}`,'','Tell them which file you need.')
     if (message === null) return
     try {
       const request = await api.social.requestFile(profile.username, message)
@@ -97,7 +99,7 @@ export default function PeoplePage({ session }) {
   }
 
   async function deleteRequest(request) {
-    if (!window.confirm('Delete this file request? This also revokes any active file access.')) return
+    if (!await confirm('Delete this file request?','This also revokes any active file access.')) return
     try {
       await api.social.deleteFileRequest(request.id)
       setFileRequests(current => current.filter(item => item.id !== request.id))

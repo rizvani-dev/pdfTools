@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { Cloud, LoaderCircle, RefreshCw, Unlink } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { api } from '../lib/api.js'
+import { useBrandedDialog } from './BrandedDialog.jsx'
 
 export default function DriveSettings() {
+  const {confirm}=useBrandedDialog()
   const [connection, setConnection] = useState(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -39,7 +41,7 @@ export default function DriveSettings() {
   }
 
   async function disconnect() {
-    if (!window.confirm('Disconnect Google Drive? Toolify-managed Drive files must be deleted first.')) return
+    if (!await confirm('Disconnect Google Drive?','Toolify-managed Drive files must be deleted first.')) return
     setBusy(true); setError('')
     try { await api.drive.disconnect(); setConnection(null); toast.success('Google Drive disconnected.') }
     catch (requestError) { setError(requestError.response?.data?.error || 'Could not disconnect Google Drive.') }
