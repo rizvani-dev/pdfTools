@@ -14,6 +14,7 @@ const tabs = [
 
 function wifiEscape(value) { return String(value).replace(/[\\;,:\"]/g, char => `\\${char}`) }
 function isWebUrl(value) { try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) } catch { return false } }
+function frontendQrUrl(code) { return `${window.location.origin}/q/${encodeURIComponent(code.token)}` }
 function downloadData(data, filename, type) {
   const anchor = document.createElement('a')
   anchor.href = type === 'url' ? data : URL.createObjectURL(new Blob([data], { type }))
@@ -80,7 +81,7 @@ export default function QrStudio({ open, onClose, session, onSignIn }) {
   useEffect(() => {
     if (!open || !session) { setCodes([]); return }
     let active = true
-    const refresh = () => api.qr.listMine().then(items => { if (active) setCodes(items || []) }).catch(() => {})
+    const refresh = () => api.qr.listMine().then(items => { if (active) setCodes((items || []).map(code => ({ ...code, visit_url: frontendQrUrl(code) }))) }).catch(() => {})
     refresh()
     const timer = window.setInterval(refresh, 15000)
     return () => { active = false; window.clearInterval(timer) }
@@ -136,7 +137,7 @@ export default function QrStudio({ open, onClose, session, onSignIn }) {
     setBusy(true); setQrError('')
     try {
       const code = await api.qr.createTracked({ label: label.trim() || 'My QR code', kind: type, destination_url: payload, image_path: type === 'image' ? imagePath : '' })
-      const result = { ...code, visit_url: code.visit_url || code.url }
+      const result = { ...code, visit_url: frontendQrUrl(code) }
       setTracked(result); setCodes(current => [result, ...current.filter(item => item.id !== result.id)])
       toast.success('Scan tracking is ready.')
     } catch (error) { setQrError(error.response?.data?.error || 'Could not create tracked QR code. Apply the QR analytics database migration and try again.') }
@@ -178,6 +179,13 @@ export default function QrStudio({ open, onClose, session, onSignIn }) {
     catch { toast.error('Could not copy. Check clipboard permissions.') }
   }
 
+  async function copyCodeLink(code) {
+    const link = code.visit_url || code.url
+    if (!link) { toast.error('Shareable link is not available for this code.'); return }
+    try { await navigator.clipboard.writeText(link); toast.success('Shareable QR link copied.') }
+    catch { toast.error('Could not copy. Check clipboard permissions.') }
+  }
+
   if (!open) return null
   const activeTab = tabs.find(tab => tab.id === type)
   return <div className="qr-studio-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy && !imageBusy) closeStudio() }}>
@@ -199,7 +207,7 @@ export default function QrStudio({ open, onClose, session, onSignIn }) {
         {tracked && <a className="qr-destination-link" href={tracked.visit_url} target="_blank" rel="noopener noreferrer"><ArrowUpRight size={14}/> Open tracked link</a>}
         <div className="qr-download-actions"><button className="button button-primary" type="button" disabled={!payload || !generator || busy || imageBusy} onClick={downloadPng}><Download size={16}/> PNG</button><button className="button button-outline" type="button" disabled={!payload || !generator || busy || imageBusy} onClick={downloadSvg}><Download size={16}/> SVG</button><button className="icon-button" type="button" title="Copy QR content" aria-label="Copy QR content" disabled={!payload} onClick={copyPayload}><Copy size={16}/></button></div>
       </aside></div>
-      {session && <section className="qr-saved-section"><div className="qr-saved-heading"><span><b>Tracked QR codes</b><small>Live scan counts · refresh every 15 seconds · visits, not unique people</small></span><span className="qr-saved-count">{codes.length}</span></div>{codes.length ? <div className="qr-saved-list">{codes.map(code => <article className="qr-saved-row" key={code.id}><span className="qr-saved-icon"><QrCode size={17}/></span><span className="qr-saved-copy"><b>{code.label}</b><small>{code.kind === 'image' ? 'Image' : 'Link'} · {code.destination_url}</small></span><span className="qr-saved-views"><Eye size={14}/>{code.view_count || 0}</span><button type="button" className="icon-button danger" title="Delete QR code" aria-label={`Delete ${code.label}`} onClick={() => removeCode(code)}><Trash2 size={15}/></button></article>)}</div> : <p className="qr-saved-empty">No tracked codes yet. Create a link or image QR to see scan counts here.</p>}</section>}
+      {session && <section className="qr-saved-section"><div className="qr-saved-heading"><span><b>Tracked QR codes</b><small>Live scan counts · refresh every 15 seconds · visits, not unique people</small></span><span className="qr-saved-count">{codes.length}</span></div>{codes.length ? <div className="qr-saved-list">{codes.map(code => <article className="qr-saved-row" key={code.id}><span className="qr-saved-icon"><QrCode size={17}/></span><span className="qr-saved-copy"><b>{code.label}</b><small>{code.kind === 'image' ? 'Image' : 'Link'} · {code.destination_url}</small></span><span className="qr-saved-views"><Eye size={14}/>{code.view_count || 0}</span><button type="button" className="icon-button" title="Copy shareable link" aria-label={`Copy shareable link for ${code.label}`} onClick={() => copyCodeLink(code)}><Copy size={15}/></button><button type="button" className="icon-button danger" title="Delete QR code" aria-label={`Delete ${code.label}`} onClick={() => removeCode(code)}><Trash2 size={15}/></button></article>)}</div> : <p className="qr-saved-empty">No tracked codes yet. Create a link or image QR to see scan counts here.</p>}</section>}
       <footer className="qr-studio-footer"><span><ShieldCheck size={14}/> Wi-Fi and text QR codes stay on this device.</span>{!session && <button type="button" onClick={requireSignIn}>Sign in for scan analytics <ArrowUpRight size={13}/></button>}</footer>
     </section>
   </div>

@@ -10,6 +10,7 @@ const configuredBaseURL = (configuredApiUrl || '/api').replace(/\/+$/, '')
 const baseURL = configuredBaseURL === '/api' || configuredBaseURL.endsWith('/api')
   ? configuredBaseURL
   : `${configuredBaseURL}/api`
+export const apiBaseURL = baseURL
 const SESSION_KEY = 'toolify.session.v1'
 const PUBLIC_CACHE_TTL = 60_000
 const publicGetCache = new Map()
