@@ -1,0 +1,18 @@
+# Toolify
+
+> Toolify is a web application for PDF processing, QR code creation, account file management, public profiles, and a blog.
+
+## Public pages
+
+- [Home](https://toolify-pdf.vercel.app/): Product home page.
+- [PDF tools](https://toolify-pdf.vercel.app/all-tools): Directory of available PDF utilities.
+- [QR code generator](https://toolify-pdf.vercel.app/qr-code): QR generation interface.
+- [AI PDF](https://toolify-pdf.vercel.app/ai-pdf): PDF assistant interface; availability depends on service configuration.
+- [Blog](https://toolify-pdf.vercel.app/blog): Published guides and updates.
+- [About](https://toolify-pdf.vercel.app/about)
+- [Privacy policy](https://toolify-pdf.vercel.app/privacy-policy)
+- [Security and file handling](https://toolify-pdf.vercel.app/security)
+
+## Notes
+
+Toolify's PDF processing API accepts bounded uploads and returns generated outputs. Account features depend on Supabase configuration. Consult the live site and its policies for current behavior. This file is optional discovery information and is not a claim of search ranking.

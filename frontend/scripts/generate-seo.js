@@ -9,11 +9,15 @@ import { createServer } from 'vite'
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const viteConfig = fileURLToPath(new URL('../vite.config.js', import.meta.url))
 const configuredSite = process.env.VITE_SITE_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL
+if (process.env.NODE_ENV === 'production' && !configuredSite) {
+  throw new Error('Set VITE_SITE_URL or VERCEL_PROJECT_PRODUCTION_URL for production SEO output.')
+}
 const site = (configuredSite ? (/^https?:\/\//i.test(configuredSite) ? configuredSite : `https://${configuredSite}`) : 'http://localhost:5173').replace(/\/$/, '')
 const apiUrl = process.env.VITE_API_URL
 const staticRoutes = [
   ['/', 'Free Online PDF Tools | Merge, Split & Convert PDFs — Toolify', 'Merge, split, rotate, compress, and convert PDF files online with Toolify. Free tools, clear file limits, and secure server processing.'],
   ['/all-tools', 'All Free PDF Tools — Toolify', 'Browse free online PDF tools to merge, split, rotate, compress, protect, and convert your documents.'],
+  ['/qr-code', 'QR Code Generator | Toolify', 'Create customizable link, text, Wi-Fi, and image QR codes. Download PNG or SVG, with scan tracking for saved link codes.'],
   ['/ai-pdf', 'AI PDF Assistant: Summarize and Ask Questions | Toolify', 'Upload a PDF for an AI summary, plain-language explanation, study quiz, or document-grounded answers.'],
   ['/merge-pdf', 'Merge PDF Online — Free PDF Merger | Toolify', 'Combine multiple PDF files into one document in the order you choose.'],
   ['/split-pdf', 'Split PDF Online — Extract PDF Pages | Toolify', 'Extract selected pages from a PDF and save them as a new document.'],
@@ -42,6 +46,32 @@ const staticRoutes = [
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character])
 const xmlEscape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const outputRoutes = [...staticRoutes]
+const seoOverrides = {
+  '/': ['Free Online PDF Tools | Merge, Convert & Edit PDFs | Toolify', "Merge PDF files, convert PNG to PDF or PDF to PNG, protect documents with a password, and organize pages with Toolify's free online tools."],
+  '/images-to-pdf': ['PNG to PDF Converter | Convert PNG Images to PDF | Toolify', 'Convert PNG to PDF online with Toolify. Combine PNG or JPG images into one PDF, arrange their order, and download the result.'],
+  '/pdf-to-png': ['PDF to PNG Converter Online | Convert PDF Pages | Toolify', 'Convert PDF pages to PNG images online with Toolify. Download the rendered page images together in a ZIP archive.'],
+  '/merge-pdf': ['Merge PDF Online | Free PDF Merger | Toolify', 'Merge PDF files in your chosen order. Add multiple PDFs, arrange the list, and download one combined document with Toolify.'],
+  '/protect-pdf': ['Password Protect a PDF Online | Toolify', 'Password protect a PDF by setting an opening password. Toolify requires at least 8 characters; keep it to reopen your file.'],
+  '/watermark-pdf': ['Add a Watermark to a PDF Online | Toolify', 'Add centered, angled text to every page of a PDF. Enter up to 120 characters and download the watermarked document.'],
+  '/unlock-pdf': ['Unlock PDF Online with a Known Password | Toolify', 'Unlock a PDF when you know its current password. Process the document and download an unlocked copy; unknown passwords are not bypassed.'],
+  '/delete-pdf-pages': ['Delete Pages from a PDF Online | Toolify', 'Delete selected pages from a PDF by entering page numbers or ranges. Keep at least one page and download the updated file.'],
+  '/organize-pdf': ['Organize PDF Pages Online | Reorder a PDF | Toolify', 'Reorder PDF pages by entering a complete page sequence. Download a new PDF with pages arranged as specified.'],
+  '/all-tools': ['Free PDF Tools | Merge, Convert, Protect & Organize | Toolify', 'Find a PDF tool for merging, conversion, page edits, password protection, and more. Check file formats and limits before processing.'],
+  '/split-pdf': ['Split PDF Online | Extract PDF Pages | Toolify', 'Split a PDF by selecting page numbers or ranges. Download the selected pages as a separate PDF with Toolify.'],
+  '/rotate-pdf': ['Rotate PDF Pages Online | Toolify', 'Rotate every page in a PDF by 90, 180, or 270 degrees, then download a new copy with the corrected orientation.'],
+  '/jpg-to-pdf': ['JPG to PDF Converter Online | Toolify', 'Convert JPG or PNG images into one PDF. Arrange multiple pictures in order and download the resulting document.'],
+  '/compress-pdf': ['Compress PDF Online | Reduce PDF File Size | Toolify', 'Try to reduce a PDF file size online. Set a target, review whether it was reached, and download the best output.'],
+  '/pdf-to-jpg': ['PDF to JPG Converter Online | Toolify', 'Convert PDF pages to JPG images online and download them together in a ZIP file.'],
+  '/word-to-pdf': ['Word to PDF Converter | Convert DOCX to PDF | Toolify', 'Convert a DOCX Word document to PDF. Text is extracted; original layout, images, and tables are not preserved.'],
+  '/pdf-to-word': ['PDF to Word Converter | Extract Text to DOCX | Toolify', 'Convert selectable text from a PDF to DOCX. Original layout, images, tables, and scanned-page OCR are not preserved.'],
+  '/page-numbers': ['Add Page Numbers to a PDF Online | Toolify', 'Add sequential page numbers to PDF pages and choose a corner or centered position. Download a numbered PDF.'],
+  '/extract-pdf-pages': ['Extract Pages from a PDF Online | Toolify', 'Choose PDF page numbers or ranges and save only those pages in a separate PDF document.'],
+  '/pdf-to-text': ['Extract Text from a PDF Online | Toolify', 'Extract selectable PDF text and download it as a plain text file. Scanned image pages are not OCR processed.'],
+}
+for (const route of outputRoutes) {
+  const override = seoOverrides[route[0]]
+  if (override) { route[1] = override[0]; route[2] = override[1] }
+}
 let posts = []
 
 if (apiUrl && /^https?:\/\//i.test(apiUrl)) {
@@ -88,7 +118,7 @@ try {
     return `  <url><loc>${xmlEscape(site + route)}</loc>${lastmod}</url>`
   })
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapRows.join('\n')}\n</urlset>\n`
-  const robots = `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /login\nDisallow: /register\nDisallow: /profile\nDisallow: /auth/\nDisallow: /reset-password\nDisallow: /forgot-password\n\nSitemap: ${site}/sitemap.xml\n`
+  const robots = `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /login\nDisallow: /register\nDisallow: /profile\nDisallow: /auth/\nDisallow: /reset-password\nDisallow: /forgot-password\nDisallow: /q/\n\nSitemap: ${site}/sitemap.xml\n`
   await Promise.all([writeFile(path.join(dist, 'sitemap.xml'), sitemap), writeFile(path.join(dist, 'robots.txt'), robots)])
 
   for (const [route, title, description, article] of outputRoutes) {
