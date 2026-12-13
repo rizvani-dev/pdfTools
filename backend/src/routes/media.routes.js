@@ -21,8 +21,12 @@ mediaRouter.get('/blog/:folder/:userId/:filename', async (req, res, next) => {
     if (error || !data) return res.status(404).end()
     let bytes = Buffer.from(await data.arrayBuffer())
     let contentType = contentTypes[extension]
-    if (folder === 'blog' && ['jpg', 'jpeg', 'png'].includes(extension)) {
-      const optimized = await optimizeBlogImage(bytes)
+    if (folder === 'blog' && extension !== 'gif') {
+      const optimized = await optimizeBlogImage(bytes, 1200, 78)
+      bytes = optimized.bytes
+      contentType = 'image/webp'
+    } else if (folder === 'ads' && extension === 'webp') {
+      const optimized = await optimizeBlogImage(bytes, 900, 76)
       bytes = optimized.bytes
       contentType = 'image/webp'
     }
@@ -30,7 +34,7 @@ mediaRouter.get('/blog/:folder/:userId/:filename', async (req, res, next) => {
       'Content-Type': contentType,
       'Content-Length': String(bytes.length),
       'Content-Disposition': 'inline',
-      'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800',
+      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
       'Cross-Origin-Resource-Policy': 'cross-origin',
     })

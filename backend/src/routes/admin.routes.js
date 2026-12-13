@@ -145,7 +145,7 @@ adminRouter.post('/ads/media', upload.single('image'), async (req, res, next) =>
   try {
     if (!req.file) return res.status(400).json({ error: 'Choose an image up to 8 MB.' })
     let image
-    try { image = await optimizeBlogImage(req.file.buffer, 1400) }
+    try { image = await optimizeBlogImage(req.file.buffer, 900, 76) }
     catch { return res.status(400).json({ error: 'This image could not be decoded. Choose a valid JPG, PNG, or WebP image.' }) }
     const path = `ads/${req.user.id}/${randomUUID()}.webp`
     const { error } = await supabaseAdmin.storage.from('blog-media').upload(path, image.bytes, { contentType: 'image/webp', upsert: false })
